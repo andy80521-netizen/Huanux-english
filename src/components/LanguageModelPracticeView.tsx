@@ -11,7 +11,7 @@ import { generateAndSavePracticeCue } from '../services/practicePrompts';
 import { regenerateAndSaveSeedExamples } from '../services/seedExamples';
 import { requestPracticeImages } from '../services/practiceImage';
 import { loadCollocationLibrary } from '../services/collocations';
-import { canSaveSentence, canComposeSentences, filterCollocations, sentenceCollocationFields } from '../utils/collocationUse';
+import { canSaveSentence, canComposeSentences, collocationIdOf, filterCollocations, sentenceCollocationFields } from '../utils/collocationUse';
 import ConfirmDialog from './ConfirmDialog';
 import Button from './ui/Button';
 import IconButton from './ui/IconButton';
@@ -64,7 +64,7 @@ export default function LanguageModelPracticeView({ pattern, groupIndex, onBack 
     const [pickerQuery, setPickerQuery] = useState('');
     const [collocationLibrary, setCollocationLibrary] = useState<LanguagePattern[] | null>(null);
     const [libraryError, setLibraryError] = useState<string | null>(null);
-    const selectedId = selectedCollocation?.id ?? null;
+    const selectedId = collocationIdOf(selectedCollocation);
 
     // Filter sentences for group 0
     const groupSentences = (pattern.exampleSentences || []).filter(s => s.groupIndex === groupIndex);
@@ -195,8 +195,8 @@ export default function LanguageModelPracticeView({ pattern, groupIndex, onBack 
                 ? checkSentenceWithCollocation(pattern.text, trimmed, pattern.category, sel.text)
                 : checkSentenceQuality(pattern.text, trimmed, pattern.category));
             // 檢查途中換了語組：這個結果已經不算數
-            if (selectedCollocationRef.current?.id !== sel?.id) return;
-            setCheckResult({ ...result, checkedCollocationId: sel?.id ?? null });
+            if (collocationIdOf(selectedCollocationRef.current) !== collocationIdOf(sel)) return;
+            setCheckResult({ ...result, checkedCollocationId: collocationIdOf(sel) });
             setAttemptCountForCurrent(prev => prev + 1);
         } catch (err: any) {
             console.error(err);
@@ -228,7 +228,7 @@ export default function LanguageModelPracticeView({ pattern, groupIndex, onBack 
         if (!uid) return;
 
         // 與畫面上的按鈕同一個判斷：選了語組就要確認有用到
-        if (!canSaveSentence(checkResult, selectedCollocationRef.current?.id ?? null)) return;
+        if (!canSaveSentence(checkResult, collocationIdOf(selectedCollocationRef.current))) return;
         const usedCollocation = selectedCollocationRef.current;
 
         try {
@@ -289,11 +289,11 @@ export default function LanguageModelPracticeView({ pattern, groupIndex, onBack 
             const result = await (sel
                 ? checkSentenceWithCollocation(pattern.text, text, pattern.category, sel.text)
                 : checkSentenceQuality(pattern.text, text, pattern.category));
-            const checked: CheckResult = { ...result, checkedCollocationId: sel?.id ?? null };
+            const checked: CheckResult = { ...result, checkedCollocationId: collocationIdOf(sel) };
             // 與送出同一個判斷；檢查途中換了語組也不會直接加入
-            if (!canSaveSentence(checked, selectedCollocationRef.current?.id ?? null) || result.suggestedRevision) {
+            if (!canSaveSentence(checked, collocationIdOf(selectedCollocationRef.current)) || result.suggestedRevision) {
                 setInputText(text);
-                setCheckResult(selectedCollocationRef.current?.id === checked.checkedCollocationId ? checked : null);
+                setCheckResult(collocationIdOf(selectedCollocationRef.current) === checked.checkedCollocationId ? checked : null);
                 setAttemptCountForCurrent(prev => prev + 1);
                 composeAreaRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
                 return;

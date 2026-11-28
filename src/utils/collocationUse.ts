@@ -23,6 +23,11 @@ export function canSaveSentence(check: SentenceCheckForSave | null, selectedColl
     return check.collocationUsed === true;
 }
 
+/** 目前選的語組 id：沒選一律是 null（不可混用 undefined，否則比較會出錯） */
+export function collocationIdOf(selected: { id: string } | null | undefined): string | null {
+    return selected?.id ?? null;
+}
+
 /** 語組不單獨造句；結構句型、片語、諺語可以 */
 export function canComposeSentences(category: string): boolean {
     return category !== 'collocation';
