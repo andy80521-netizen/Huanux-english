@@ -93,6 +93,9 @@ export default function GroupDetailView({ pattern, groupIndex, onBack, onEnterGr
                   {sentence?.checked ? (
                     <>
                       <span lang="en" className="font-reading text-lg leading-snug text-ink break-words">{sentence.text}</span>
+                      {sentence.collocationText && (
+                        <span className="text-xs text-muted">語組：<span lang="en" className="text-ink">{sentence.collocationText}</span></span>
+                      )}
                       <span className="flex items-center gap-2.5">
                         <ProgressBar value={mastery} max={1000} label={`第 ${index + 1} 句熟練度`} size="sm" tone={mastery >= 1000 ? 'gold' : 'accent'} className="flex-1" />
                         <span className="shrink-0 text-xs text-muted tabular-nums">{mastery}/1000</span>

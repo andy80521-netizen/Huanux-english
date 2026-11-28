@@ -56,6 +56,8 @@ export interface PatternExampleSentence {
     revisionNotes?: string[];   // 建議改法的中文說明（改了什麼、為什麼）
   };
   groupIndex: number;           // 0-9，對應 10 組
+  collocationId?: string;       // 造句時選用的語組（②，選填；舊資料沒有）
+  collocationText?: string;     // 語組文字快照（語組被刪後仍看得到）
   mastery: number;              // 沿用現有 mastery 累加機制，達 1000 視為完成
   attemptCount: number;         // 累計嘗試次數（含未達70分的無效嘗試，用於分配出題難度）
   lastAttemptAt?: number;       // 上次「有效嘗試」(>=70分)的時間戳，用於間隔複習判斷

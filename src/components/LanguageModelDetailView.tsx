@@ -16,6 +16,8 @@ import PatternSightingsSection from './PatternSightingsSection';
 import { getPatternStage, getMasteredCount } from '../utils/patternStage';
 import { deletePattern } from '../services/patternDelete';
 import { getSydneyDateString } from '../utils/sydneyTime';
+import { canComposeSentences, findCollocationUsages, CollocationUsage } from '../utils/collocationUse';
+import { loadAllPatterns } from '../services/collocations';
 
 const toPattern = (snapshot: DocumentSnapshot): LanguagePattern =>
     ({ id: snapshot.id, ...snapshot.data() } as LanguagePattern);
@@ -36,6 +38,24 @@ export default function LanguageModelDetailView({ patternId, onBack }: { pattern
     const [retryKey, setRetryKey] = useState(0);
     // 自己刪除時文件會先消失，不要閃一下「找不到這個句型」
     const deletingRef = useRef(false);
+    // 語組（②）：被用在哪些句子（打開語組詳情時讀一次）
+    const [usages, setUsages] = useState<CollocationUsage[] | null>(null);
+    const [usagesError, setUsagesError] = useState(false);
+    const isCollocation = pattern?.category === 'collocation';
+
+    useEffect(() => {
+        if (!isCollocation || !patternId) return;
+        let alive = true;
+        setUsages(null);
+        setUsagesError(false);
+        loadAllPatterns()
+            .then(ps => { if (alive) setUsages(findCollocationUsages(ps, patternId)); })
+            .catch(err => {
+                console.error('讀取語組使用情形失敗:', err);
+                if (alive) setUsagesError(true);
+            });
+        return () => { alive = false; };
+    }, [isCollocation, patternId]);
 
     useEffect(() => {
         const uid = auth.currentUser?.uid;
@@ -269,9 +289,41 @@ export default function LanguageModelDetailView({ patternId, onBack }: { pattern
                         </section>
 
                         <div className="flex flex-col gap-6">
-                            <Button size="lg" fullWidth onClick={() => setShowGroupSelection(true)} icon={<PenTool size={18} aria-hidden="true" />}>
-                                開始造句練習
-                            </Button>
+                            {canComposeSentences(pattern.category) ? (
+                                <Button size="lg" fullWidth onClick={() => setShowGroupSelection(true)} icon={<PenTool size={18} aria-hidden="true" />}>
+                                    開始造句練習
+                                </Button>
+                            ) : (
+                                <section className="flex flex-col gap-3 rounded-[18px] border border-line bg-surface p-[18px]">
+                                    <p className="text-sm leading-relaxed text-ink">語組不單獨造句。造結構句型、片語或諺語的句子時，可以選用這個語組。</p>
+                                    {(pattern.exampleSentences || []).some(s => s.checked) && (
+                                        <Button variant="secondary" fullWidth onClick={() => setShowGroupSelection(true)} icon={<PenTool size={16} aria-hidden="true" />}>
+                                            查看以前造的句子
+                                        </Button>
+                                    )}
+                                </section>
+                            )}
+                            {!canComposeSentences(pattern.category) && (
+                                <section className="flex flex-col gap-1.5">
+                                    <h2 className="text-xs font-medium text-muted">被用在哪些句子</h2>
+                                    {usagesError ? (
+                                        <p className="text-sm text-danger">讀取失敗，請稍後再試</p>
+                                    ) : usages === null ? (
+                                        <p className="flex items-center gap-2 text-sm text-muted"><Loader2 size={14} className="animate-spin" aria-hidden="true" />讀取中…</p>
+                                    ) : usages.length === 0 ? (
+                                        <p className="text-sm text-muted">還沒有句子用到這個語組</p>
+                                    ) : (
+                                        <ul className="flex flex-col">
+                                            {usages.map(u => (
+                                                <li key={`${u.patternId}::${u.sentenceId}`} className="flex flex-col gap-0.5 border-t border-line py-2.5 first:border-t-0">
+                                                    <p lang="en" className="font-reading text-[17px] leading-snug text-ink break-words">{u.sentenceText}</p>
+                                                    <p lang="en" className="text-xs text-muted break-words">{u.patternText}</p>
+                                                </li>
+                                            ))}
+                                        </ul>
+                                    )}
+                                </section>
+                            )}
                             {pattern.learningPoint && (
                                 <section className="flex flex-col gap-1.5">
                                     <h2 className="text-xs font-medium text-muted">學習重點</h2>

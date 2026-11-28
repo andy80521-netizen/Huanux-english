@@ -3,13 +3,15 @@ import React, { useState, useEffect, useRef } from 'react';
 import { LanguagePattern, PatternExampleSentence } from '../types';
 import { auth, db, appId } from '../firebase';
 import { doc, updateDoc } from 'firebase/firestore';
-import { ChevronLeft, Loader2, Send, CheckCircle2, XCircle, Sparkles, Check, Edit3, Play, Plus, RefreshCw } from 'lucide-react';
+import { ChevronLeft, Loader2, Send, CheckCircle2, XCircle, Sparkles, Check, Edit3, Play, Plus, RefreshCw, Search, X } from 'lucide-react';
 import PatternPracticeSessionView from './PatternPracticeSessionView';
-import { checkSentenceQuality } from '../services/gemini';
+import { checkSentenceQuality, checkSentenceWithCollocation } from '../services/gemini';
 import { updatePatternSentences } from '../services/sentenceWrites';
 import { generateAndSavePracticeCue } from '../services/practicePrompts';
 import { regenerateAndSaveSeedExamples } from '../services/seedExamples';
 import { requestPracticeImages } from '../services/practiceImage';
+import { loadCollocationLibrary } from '../services/collocations';
+import { canSaveSentence, canComposeSentences, filterCollocations, sentenceCollocationFields } from '../utils/collocationUse';
 import ConfirmDialog from './ConfirmDialog';
 import Button from './ui/Button';
 import IconButton from './ui/IconButton';
@@ -29,7 +31,12 @@ type CheckResult = {
     suggestedRevision?: string;
     suggestedRevisionScope?: 'whole' | 'partial';
     revisionNotes?: string[];
+    collocationUsed?: boolean;
+    collocationComment?: string;
+    checkedCollocationId: string | null;   // 這次檢查是針對哪個語組（沒選＝null）；換語組後作廢
 };
+
+type SelectedCollocation = { id: string; text: string };
 
 // 解鎖新組時金點散開的位移（px）
 const UNLOCK_SPARKS: Array<[number, number]> = [[-48, -30], [46, -34], [-30, 40], [40, 36], [0, -52], [58, 4], [-58, 6]];
@@ -48,6 +55,16 @@ export default function LanguageModelPracticeView({ pattern, groupIndex, onBack 
     const [regeneratingSeeds, setRegeneratingSeeds] = useState(false);
     const [regenerateSeedsError, setRegenerateSeedsError] = useState<string | null>(null);
     const [showRegenerateSeedsConfirm, setShowRegenerateSeedsConfirm] = useState(false);
+
+    // 搭配語組（②）：造句時選用一個語組；選了就必須確認有用到才可存
+    const composable = canComposeSentences(pattern.category);
+    const [selectedCollocation, setSelectedCollocation] = useState<SelectedCollocation | null>(null);
+    const selectedCollocationRef = useRef<SelectedCollocation | null>(null);
+    const [pickerOpen, setPickerOpen] = useState(false);
+    const [pickerQuery, setPickerQuery] = useState('');
+    const [collocationLibrary, setCollocationLibrary] = useState<LanguagePattern[] | null>(null);
+    const [libraryError, setLibraryError] = useState<string | null>(null);
+    const selectedId = selectedCollocation?.id ?? null;
 
     // Filter sentences for group 0
     const groupSentences = (pattern.exampleSentences || []).filter(s => s.groupIndex === groupIndex);
@@ -92,6 +109,9 @@ export default function LanguageModelPracticeView({ pattern, groupIndex, onBack 
         setCheckResult(null);
         setErrorMsg(null);
         setAttemptCountForCurrent(currentSentenceObj ? currentSentenceObj.attemptCount : 0);
+        // 換到下一句時語組選擇歸零，避免沿用到下一句（②）
+        selectedCollocationRef.current = null;
+        setSelectedCollocation(null);
         // We don't pre-fill inputText here as we don't want to overwrite what user is typing
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [currentIndex]);
@@ -169,9 +189,14 @@ export default function LanguageModelPracticeView({ pattern, groupIndex, onBack 
         setErrorMsg(null);
         setCheckResult(null);
 
+        const sel = selectedCollocationRef.current;
         try {
-            const result = await checkSentenceQuality(pattern.text, trimmed, pattern.category);
-            setCheckResult(result);
+            const result = await (sel
+                ? checkSentenceWithCollocation(pattern.text, trimmed, pattern.category, sel.text)
+                : checkSentenceQuality(pattern.text, trimmed, pattern.category));
+            // 檢查途中換了語組：這個結果已經不算數
+            if (selectedCollocationRef.current?.id !== sel?.id) return;
+            setCheckResult({ ...result, checkedCollocationId: sel?.id ?? null });
             setAttemptCountForCurrent(prev => prev + 1);
         } catch (err: any) {
             console.error(err);
@@ -202,8 +227,9 @@ export default function LanguageModelPracticeView({ pattern, groupIndex, onBack 
         const uid = auth.currentUser?.uid;
         if (!uid) return;
 
-        const isAllPassed = checkResult.natural && checkResult.grammar && checkResult.spelling;
-        if (!isAllPassed) return; // Should not happen via UI, but just in case
+        // 與畫面上的按鈕同一個判斷：選了語組就要確認有用到
+        if (!canSaveSentence(checkResult, selectedCollocationRef.current?.id ?? null)) return;
+        const usedCollocation = selectedCollocationRef.current;
 
         try {
             const sentenceId = `p_${groupIndex}_${currentIndex}`;
@@ -224,6 +250,7 @@ export default function LanguageModelPracticeView({ pattern, groupIndex, onBack 
                 groupIndex,
                 mastery: 0,
                 attemptCount: attemptCountForCurrent,
+                ...sentenceCollocationFields(usedCollocation),
             };
 
             await updatePatternSentences(pattern.id, (sentences) => {
@@ -258,11 +285,15 @@ export default function LanguageModelPracticeView({ pattern, groupIndex, onBack 
 
             // 示範例句也要經過造句檢查：完全通過且沒有建議才直接加入；
             // 否則帶入輸入框並顯示檢查結果，由使用者決定（採用建議或確認送出）
-            const result = await checkSentenceQuality(pattern.text, text, pattern.category);
-            const passed = result.natural && result.grammar && result.spelling;
-            if (!passed || result.suggestedRevision) {
+            const sel = selectedCollocationRef.current;
+            const result = await (sel
+                ? checkSentenceWithCollocation(pattern.text, text, pattern.category, sel.text)
+                : checkSentenceQuality(pattern.text, text, pattern.category));
+            const checked: CheckResult = { ...result, checkedCollocationId: sel?.id ?? null };
+            // 與送出同一個判斷；檢查途中換了語組也不會直接加入
+            if (!canSaveSentence(checked, selectedCollocationRef.current?.id ?? null) || result.suggestedRevision) {
                 setInputText(text);
-                setCheckResult(result);
+                setCheckResult(selectedCollocationRef.current?.id === checked.checkedCollocationId ? checked : null);
                 setAttemptCountForCurrent(prev => prev + 1);
                 composeAreaRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
                 return;
@@ -282,7 +313,8 @@ export default function LanguageModelPracticeView({ pattern, groupIndex, onBack 
                 },
                 groupIndex,
                 mastery: 0,
-                attemptCount: 0
+                attemptCount: 0,
+                ...sentenceCollocationFields(sel)
             };
 
             await updatePatternSentences(pattern.id, (sentences) => {
@@ -331,6 +363,27 @@ export default function LanguageModelPracticeView({ pattern, groupIndex, onBack 
         }
     };
 
+    const chooseCollocation = (c: SelectedCollocation | null) => {
+        selectedCollocationRef.current = c;
+        setSelectedCollocation(c);
+        setCheckResult(null);   // 換語組或取消：舊的檢查作廢
+        setPickerOpen(false);
+        setPickerQuery('');
+    };
+
+    const openPicker = () => {
+        setPickerOpen(true);
+        if (collocationLibrary === null) {
+            setLibraryError(null);
+            loadCollocationLibrary()
+                .then(setCollocationLibrary)
+                .catch((err: any) => {
+                    console.error('讀取語組庫失敗:', err);
+                    setLibraryError('讀取語組庫失敗，請稍後再試');
+                });
+        }
+    };
+
     // When text changes, we might want to clear the check result so they have to check again
     const handleTextChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
         setInputText(e.target.value);
@@ -339,7 +392,11 @@ export default function LanguageModelPracticeView({ pattern, groupIndex, onBack 
         }
     };
 
-    const isAllPassed = !!checkResult && checkResult.natural && checkResult.grammar && checkResult.spelling;
+    const canSave = canSaveSentence(checkResult, selectedId);
+    const collocationChecked = !!checkResult && checkResult.checkedCollocationId !== null;
+    const collocationFailed = collocationChecked && checkResult?.collocationUsed !== true;
+    const pickerList = collocationLibrary ? filterCollocations(collocationLibrary, pickerQuery) : [];
+    const busy = isChecking || addingSeed;
     const checkTag = (ok: boolean, label: string) => (
         <span className={`flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${ok ? 'bg-accent-soft text-ink' : 'bg-danger/10 text-danger'}`}>
             {ok ? <Check size={12} strokeWidth={3} aria-hidden="true" /> : <XCircle size={12} aria-hidden="true" />}
@@ -414,9 +471,73 @@ export default function LanguageModelPracticeView({ pattern, groupIndex, onBack 
                             開始練習
                         </Button>
                     </section>
+                ) : !composable ? (
+                    <section className="flex flex-col items-center gap-4 rounded-[20px] border border-line bg-surface px-6 py-10 text-center">
+                        <p className="max-w-md text-sm leading-relaxed text-ink">語組不單獨造句。造結構句型、片語或諺語的句子時，可以選用這個語組。</p>
+                        {groupSentences.some(s => s.checked && (s.mastery || 0) < 1000) && (
+                            <Button onClick={startPractice} icon={<Play size={18} aria-hidden="true" />}>練習已造的句子</Button>
+                        )}
+                    </section>
                 ) : (
                     <>
                         <div ref={composeAreaRef} className="flex scroll-mt-4 flex-col gap-5">
+                            <section aria-label="搭配語組" className="flex flex-col gap-2">
+                                <div className="flex items-center justify-between gap-2">
+                                    <span className="text-sm font-medium text-ink">搭配語組<span className="ml-1 text-xs font-normal text-muted">（選填）</span></span>
+                                    {selectedCollocation ? (
+                                        <Button variant="secondary" size="sm" onClick={() => chooseCollocation(null)} disabled={busy} icon={<X size={14} aria-hidden="true" />}>
+                                            取消選擇
+                                        </Button>
+                                    ) : (
+                                        <Button variant="secondary" size="sm" onClick={() => (pickerOpen ? setPickerOpen(false) : openPicker())} disabled={busy} aria-expanded={pickerOpen}>
+                                            {pickerOpen ? '收起' : '選一個語組'}
+                                        </Button>
+                                    )}
+                                </div>
+                                {selectedCollocation && (
+                                    <p className="text-xs leading-relaxed text-muted">
+                                        這句要同時用到 <span lang="en" className="font-reading text-[15px] text-ink">{selectedCollocation.text}</span>
+                                    </p>
+                                )}
+                                {pickerOpen && !selectedCollocation && (
+                                    <div className="flex flex-col gap-2 rounded-2xl border border-line bg-surface p-3">
+                                        <label className="flex items-center gap-2 rounded-xl border border-muted/35 bg-surface-2 px-3 focus-within:border-accent">
+                                            <Search size={15} className="shrink-0 text-muted" aria-hidden="true" />
+                                            <span className="sr-only">搜尋語組</span>
+                                            <input
+                                                type="search"
+                                                value={pickerQuery}
+                                                onChange={e => setPickerQuery(e.target.value)}
+                                                placeholder="搜尋語組（英文或中文）"
+                                                className="min-h-10 w-full bg-transparent text-sm text-ink placeholder:text-muted focus:outline-none"
+                                            />
+                                        </label>
+                                        {libraryError ? (
+                                            errorBox(libraryError)
+                                        ) : collocationLibrary === null ? (
+                                            <p className="flex items-center justify-center gap-2 py-3 text-sm text-muted"><Loader2 size={15} className="animate-spin" aria-hidden="true" />讀取語組庫…</p>
+                                        ) : pickerList.length === 0 ? (
+                                            <p className="py-3 text-center text-sm text-muted">{collocationLibrary.length === 0 ? '語組庫還沒有語組，可以從教材萃取' : '找不到符合的語組'}</p>
+                                        ) : (
+                                            <ul className="flex max-h-64 flex-col overflow-y-auto">
+                                                {pickerList.map(c => (
+                                                    <li key={c.id} className="border-t border-line first:border-t-0">
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => chooseCollocation({ id: c.id, text: c.text })}
+                                                            className="flex w-full flex-col gap-0.5 px-1 py-2.5 text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
+                                                        >
+                                                            <span lang="en" className="font-reading text-[16px] leading-snug text-ink break-words">{c.text}</span>
+                                                            {c.meaningZh && <span className="text-xs text-muted">{c.meaningZh}</span>}
+                                                        </button>
+                                                    </li>
+                                                ))}
+                                            </ul>
+                                        )}
+                                    </div>
+                                )}
+                            </section>
+
                             <label className="flex flex-col gap-2">
                                 <span className="text-sm font-medium text-ink">請用目標句型造一個英文句子：</span>
                                 <textarea
@@ -434,17 +555,27 @@ export default function LanguageModelPracticeView({ pattern, groupIndex, onBack 
                             {checkResult && (
                                 <section aria-live="polite" className="flex flex-col gap-3.5 rounded-[18px] border border-line bg-surface p-[18px]">
                                     <div className="flex flex-wrap items-center justify-between gap-2">
-                                        <h4 className={`text-[15px] font-bold ${isAllPassed ? 'text-ink' : 'text-danger'}`}>
-                                            {isAllPassed ? '檢查通過：' : '未通過檢查：'}
+                                        <h4 className={`text-[15px] font-bold ${canSave ? 'text-ink' : 'text-danger'}`}>
+                                            {canSave ? '檢查通過：' : '未通過檢查：'}
                                         </h4>
                                         <span className="flex flex-wrap gap-1.5">
                                             {checkTag(checkResult.natural, '自然道地')}
                                             {checkTag(checkResult.grammar, '文法正確')}
                                             {checkTag(checkResult.spelling, '拼字正確')}
+                                            {collocationChecked && checkTag(checkResult.collocationUsed === true, '用到語組')}
                                         </span>
                                     </div>
 
                                     <p className="text-sm leading-relaxed text-ink">{checkResult.comment}</p>
+
+                                    {collocationChecked && (
+                                        <p className={`text-sm leading-relaxed ${collocationFailed ? 'text-danger' : 'text-ink'}`}>
+                                            {collocationFailed
+                                                ? `沒有用到語組「${selectedCollocation?.text ?? ''}」，或用法不對，這句不能存。請修改句子，或取消選擇語組。`
+                                                : '語組用對了。'}
+                                            {checkResult.collocationComment ? ` ${checkResult.collocationComment}` : ''}
+                                        </p>
+                                    )}
 
                                     {checkResult.suggestedRevision && (
                                         <div className="flex flex-col gap-1.5 border-t border-line pt-3">
@@ -467,14 +598,14 @@ export default function LanguageModelPracticeView({ pattern, groupIndex, onBack 
                                         </div>
                                     )}
 
-                                    {(checkResult.suggestedRevision || isAllPassed) && (
+                                    {(checkResult.suggestedRevision || canSave) && (
                                         <div className="mt-1 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                                             {checkResult.suggestedRevision && (
                                                 <Button variant="secondary" onClick={handleUseSuggestion} icon={<Edit3 size={16} aria-hidden="true" />}>
                                                     使用建議優化說法
                                                 </Button>
                                             )}
-                                            {isAllPassed && (
+                                            {canSaveSentence(checkResult, selectedId) && (
                                                 <Button onClick={handleConfirmSubmit} icon={<Check size={16} aria-hidden="true" />} className={checkResult.suggestedRevision ? '' : 'sm:col-span-2'}>
                                                     確認送出, 完成這句
                                                 </Button>
