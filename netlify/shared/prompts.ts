@@ -1,4 +1,10 @@
-export function buildCheckSentencePrompt(patternText: string, userSentence: string): string {
+/** 諺語造句的額外規則（docs/plans/review-auto-and-proverb.md ①）；其他類別不加，提示詞與原本相同 */
+const PROVERB_CHECK_RULES = `
+- 目標是一句英文諺語：使用者可以整句引用（例如 As they say, ...），也可以用母語者常見變體（例如 gets／catches），或只引用前半句讓聽者自己意會；不要因為沒有逐字照抄整句就判錯
+- 但要檢查諺語的意思是否用對、放在這個情境是否自然；用錯意思屬於 natural 問題
+- 建議改法必須保留這句諺語（或它的常見變體）`;
+
+export function buildCheckSentencePrompt(patternText: string, userSentence: string, category?: string): string {
     return `你是英文母語的語言老師。使用者針對一個英文句型/片語自己造了一句話，這句話之後會成為他反覆練習、背到能脫口而出的固定句子，所以用字必須道地。
 
 目標句型/片語：${patternText}
@@ -18,7 +24,7 @@ export function buildCheckSentencePrompt(patternText: string, userSentence: stri
 規則：
 - 不要為了換風格而修改：兩種說法同樣自然時（例如 that 可省略也可保留、要不要縮寫），不算問題，不要提出。
 - 必須保留目標句型/片語，也盡量保留使用者原本的意思和情境，只做必要的最小修改。
-- 使用者的句子不需要跟句型原本的情境相同，只要正確運用句型的核心用法即可。
+- 使用者的句子不需要跟句型原本的情境相同，只要正確運用句型的核心用法即可。${category === 'proverb' ? PROVERB_CHECK_RULES : ''}
 - 沒有實質改進時，不要提供 suggestedRevision 與 revisionNotes，也不要硬找問題。
 - revisionNotes 只寫「改了什麼、為什麼」，每條一句；不要寫「保留了什麼」或「其他部分不變」這類說明。
 - comment 用中文寫整體評語；三項都通過且沒有建議時，用一句簡短的肯定即可。
@@ -92,15 +98,19 @@ export function buildRegenerateSeedsPrompt(
         ? avoidSentences.map(s => `- ${s}`).join('\n')
         : '無';
 
+    const isProverb = pattern.category === 'proverb';
+    const usageRule = isProverb
+        ? '- 這是一句英文諺語：每句都要引用或套用這句諺語（可以整句引用，例如 As they say, ...，也可以用母語者常見變體），不要改成別的說法'
+        : '- 每句都必須明確使用這個句型；方括號 [ ] 是可替換的部分，請代入不同內容';
     return `依下列句型產生 5 個全新的示範例句，並附上自然的中文翻譯。
 
 使用者程度：${LEARNER_PROFILE}
 
 規則：
-- 每句都必須明確使用這個句型；方括號 [ ] 是可替換的部分，請代入不同內容
+${usageRule}
 - 5 句要用 5 種不同情境（例如日常生活、職場、新聞時事、澳洲生活、人際對話），讓使用者看出這個句型能用在哪裡
 - 自然道地、母語者真的會這樣說；用字符合 B2 以上但不要刻意艱深
-- 每句 8～20 個英文字
+- 每句 ${isProverb ? '8～30' : '8～20'} 個英文字
 
 句型：${pattern.text}
 類型：${pattern.category}
@@ -166,26 +176,36 @@ ${LEARNER_PROFILE}
 - 中文母語者自己不容易寫出來的搭配（例如 make a mistake、trigger a bushfire、heavy rain）
 - 意思不能從字面推出來的固定說法（片語動詞、慣用語，例如 run out of、on the verge of）
 - 可以套用到很多情境的句子骨架（例如 What [someone] is about to [verb] is...、the [hottest] [day] since [year]）
+- 原句明確在引用一句廣為流傳的英文諺語（例如 The early bird catches the worm）
 
 ■ 不要萃取
 - 字面意思相加、一看就懂的普通組合（例如 early spring、big house、very happy）
 - 單一個字、專有名詞、人名地名、數字與日期
-- 只是把原句整段照抄、換個情境就用不上的長片段
+- 只是把原句整段照抄、換個情境就用不上的長片段（諺語例外，見下方）
 
-■ 寫法（text 欄位）
+■ 寫法（text 欄位；諺語不套用這一段，見「諺語的寫法」）
 - 動詞用原形（trigger，不是 triggered）
 - 去掉原句裡碰巧出現、不屬於核心用法的修飾語（例如 several、very）
 - 可替換的部分用英文方括號標示：[someone]、[something]、[verb]、[time]、[place]、[number] 等
 - 空格只標真正可以替換的部分；必須保留讓句型成立的固定字，不要把大半句子都換成空格（例如不要寫成 Here's what's [verb] [noun]）
 - 保留真正固定、不能替換的字
 
-■ 三種分類
+■ 諺語的寫法（只適用 proverb）
+- 寫成公認的完整說法：教材只引用半句或用變體時，也補成標準完整說法（例如教材寫 the early bird gets the worm，text 寫 The early bird catches the worm）
+- 保留原本的時態、冠詞與用字：諺語不改成原形、不挖空、不加方括號
+- 示範例句要在不同情境裡引用或套用這句諺語
+
+■ 四種分類
 - structural（結構句型）：英文裡常見、有固定功能的句型框架，學的是句子怎麼組（例如 What [someone] is about to [verb] is…、the [hottest] [day] since [year]、It's not that…, it's that…）
   · 檢驗：把空格拿掉後，剩下的固定字如果只有 the、a、is、are、in、to、has 這類基本文法字，就不是結構句型，不要萃取
   · 不要把原句的名詞、數字、地點全部挖空當成句型；空格最多 3 個
   · 句子裡沒有這種框架時，不要硬湊結構句型
 - phrase（片語）：固定、不可拆的說法，學的是整個說法（片語動詞、慣用語）
 - collocation（語組）：哪個字跟哪個字搭配才是學習重點（動詞＋名詞、形容詞＋名詞等）
+- proverb（諺語）：廣為流傳、有比喻或勸誡意思的完整英文諺語（例如 The early bird catches the worm、Don't count your chickens before they hatch、Actions speak louder than words）
+  · 只有原句明確在引用或套用這句諺語才萃取；沒有就不要硬找
+  · 慣用語仍歸片語（例如 break the ice、on the verge of）；只出現諺語裡的詞（例如單獨的 an early bird）也歸片語，不要升格成諺語
+  · 完整諺語和它裡面的慣用語可以同時萃取，不算互相涵蓋
 
 ■ 同一次萃取的項目不能互相涵蓋
 - 例如已經有 trigger [something]，就不要再給包含 trigger 的結構句型；只保留學習價值最高的那個寫法
@@ -206,13 +226,13 @@ ${existingPatterns.map(t => `- ${t}`).join('\n')}
 不要再萃取上面這些句型，也不要萃取它們的改寫版本、或只是多套一點內容的版本（例如已有 Here's what's [verb-ing]，就不要再給 Here's what's [verb-ing] this [time]）。只找不同的新學習點；沒有就回傳 []。
 `
         : '';
-    return `這是使用者既有的雙語分析框架（結構句型 Structural Patterns / 片語 Phrases / 語組 Collocations 三分類）。
-輸入是一句英文和它的中文翻譯。請從這句話找出值得學習的句型、片語、語組，**最多 3 個**，依學習價值由高到低排列。一句話裡可能同時有一個結構句型和一個語組，都要各自拆出來；**如果沒有值得學的，就回傳空陣列 []，不要硬找**。
+    return `這是使用者既有的雙語分析框架（結構句型 Structural Patterns / 片語 Phrases / 語組 Collocations / 諺語 Proverbs 四分類）。
+輸入是一句英文和它的中文翻譯。請從這句話找出值得學習的句型、片語、語組、諺語，**最多 3 個**，依學習價值由高到低排列。一句話裡可能同時有一個結構句型和一個語組，都要各自拆出來；**如果沒有值得學的，就回傳空陣列 []，不要硬找**。
 
 ${EXTRACTION_RULES}
 ${existingBlock}
 每個項目要包含：
-- category（三選一："structural"、"phrase"、"collocation"）
+- category（四選一："structural"、"phrase"、"collocation"、"proverb"）
 - text（依上方寫法規則寫成的英文）
 - meaningZh（中文語意說明）
 - learningPoint（學習重點，見上方說明）
@@ -244,13 +264,13 @@ ${PRIMARY_CATEGORY_GUIDE}
 }
 
 export function buildExtractFromTextPrompt(sourceText: string): string {
-    return `這是使用者既有的雙語分析框架（結構句型 Structural Patterns / 片語 Phrases / 語組 Collocations 三分類）。
-輸入為一段完整的英文段落。請從這段文字找出值得學習的句型、片語、語組，**最多 12 個**，依學習價值由高到低排列。請考慮跨句子的語境關聯，不要逐句機械式拆解；**同一個用法只列一次**；**如果沒有值得學的，就回傳空陣列 []，不要硬找**。
+    return `這是使用者既有的雙語分析框架（結構句型 Structural Patterns / 片語 Phrases / 語組 Collocations / 諺語 Proverbs 四分類）。
+輸入為一段完整的英文段落。請從這段文字找出值得學習的句型、片語、語組、諺語，**最多 12 個**，依學習價值由高到低排列。請考慮跨句子的語境關聯，不要逐句機械式拆解；**同一個用法只列一次**；**如果沒有值得學的，就回傳空陣列 []，不要硬找**。
 
 ${EXTRACTION_RULES}
 
 每個項目要包含：
-- category（三選一："structural"、"phrase"、"collocation"）
+- category（四選一："structural"、"phrase"、"collocation"、"proverb"）
 - text（依上方寫法規則寫成的英文）
 - meaningZh（中文語意說明）
 - learningPoint（學習重點，見上方說明）
@@ -305,6 +325,10 @@ ${list}
 4. 學習重點是否具體指出「中文母語者在這裡會用錯或想不到什麼」？只是空泛描述（例如「英文常用這個句型」「讓句子更有說服力」）就刪除
 5. 是否只是字面一看就懂的組合、或單字等級的名詞（例如 daily news podcast、show notes）？是就刪除
 6. 結構句型拿掉方括號空格後，剩下的字是否只是把原句挖空？是就刪除
+
+[proverb]（諺語）項目：上面第 1、2、5、6 項不適用（諺語本來就是完整句子，不改原形、不挖空）。改成檢查：
+- 這是不是一句公認、廣為流傳的英文諺語？只是慣用語（例如 break the ice）或普通句子就刪除
+- text 是不是公認的完整說法？只寫了半句或變體就修正成標準完整說法
 
 規則：
 - 「修正」只能改寫法（text），必須仍是同一個學習點，不可變成另一個句型

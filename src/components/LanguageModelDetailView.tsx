@@ -118,7 +118,8 @@ export default function LanguageModelDetailView({ patternId, onBack }: { pattern
     const categoryLabels: Record<string, string> = {
         'structural': '結構句型',
         'phrase': '片語',
-        'collocation': '語組'
+        'collocation': '語組',
+        'proverb': '諺語'
     };
 
     const doRegenerate = async () => {

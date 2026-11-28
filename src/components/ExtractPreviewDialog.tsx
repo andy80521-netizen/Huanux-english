@@ -11,9 +11,10 @@ export interface ExtractCandidate {
 const categoryLabels: Record<string, string> = {
   structural: '結構句型',
   phrase: '片語',
-  collocation: '語組'
+  collocation: '語組',
+  proverb: '諺語'
 };
-const CATEGORY_ORDER = ['structural', 'phrase', 'collocation'];
+const CATEGORY_ORDER = ['structural', 'phrase', 'proverb', 'collocation'];
 
 interface Props {
   candidates: ExtractCandidate[];

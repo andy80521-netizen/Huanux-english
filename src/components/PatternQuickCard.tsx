@@ -11,7 +11,8 @@ import { groupMasteredCounts } from '../utils/groupMastery';
 const categoryLabels: Record<string, string> = {
   structural: '結構句型',
   phrase: '片語',
-  collocation: '語組'
+  collocation: '語組',
+  proverb: '諺語'
 };
 
 export default function PatternQuickCard({ patternId, onClose }: { patternId: string; onClose: () => void }) {
