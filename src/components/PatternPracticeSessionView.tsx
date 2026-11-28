@@ -21,6 +21,38 @@ import ProgressBar from './ui/ProgressBar';
 import { countUpValue } from '../utils/countUp';
 import { isSydneyDateReached, addSydneyCalendarDays, getSydneyCalendarDaysDiff } from '../utils/sydneyTime';
 import { SILENT_AUDIO } from '../utils';
+import { SILENT_VOICED_MS } from '../utils/autoShadowing';
+import { AUTO_REVIEW_CUE_TIMEOUT_MS, AutoReviewPhase } from '../utils/autoReview';
+import { Square, SkipForward, Play } from 'lucide-react';
+
+/** 自動練習（docs/plans/review-auto-and-proverb.md A 段）：練習畫面回報給今日複習的事件 */
+export type AutoReviewEvent =
+  | { type: 'submitted' }
+  | { type: 'scored'; passed: boolean; total: number; gained: number }
+  | { type: 'scoreFailed' }
+  | { type: 'silent' }
+  | { type: 'cueFailed' }
+  | { type: 'micFailed' }
+  | { type: 'playbackDone' };
+
+/** 今日複習傳給練習畫面的自動練習狀態；流程控制在 utils/autoReview.ts */
+export interface AutoReviewBridge {
+  /** 顯示開始畫面（第一次「開始」或停止後「繼續」）：iPhone 要在這一下解鎖播放器與麥克風 */
+  showIntro: boolean;
+  introLabel: string;
+  title: string;
+  total: number;
+  /** 目前作答的編號；換成新的編號就開始這一句，null＝停止 */
+  token: string | null;
+  phase: AutoReviewPhase;
+  countdown: number;
+  onStart: () => void;
+  onStop: () => void;
+  onSkip: () => void;
+  onEvent: (token: string, event: AutoReviewEvent) => void;
+  /** 今日複習預先產生的題目（下一句）；有就等它，不重複呼叫 AI */
+  takePrefetchedCue?: (patternId: string, sentenceId: string) => Promise<PracticeCue & { cueVerified: boolean }> | null;
+}
 
 interface Props {
   pattern: LanguagePattern;
@@ -35,6 +67,8 @@ interface Props {
   progress?: { done: number; total: number };
   /** 熟練度真的寫入後回報（今日複習的完成畫面用）；只在寫入成功時呼叫 */
   onMasteryUpdated?: (sentenceId: string, before: number, after: number) => void;
+  /** 自動練習（今日複習）；沒有＝手動練習，行為不變 */
+  auto?: AutoReviewBridge;
 }
 
 /** 系統是否開啟「減少動態效果」（分數跑動是 JS，全域 CSS 規則管不到，要自己判斷） */
@@ -116,7 +150,7 @@ function calculateMasteryAfterAttempt(
   }
 }
 
-export default function PatternPracticeSessionView({ pattern, sentenceIndex, groupIndex, onBack, onNext, isLastSentence, progressLabel, onScored, progress, onMasteryUpdated }: Props) {
+export default function PatternPracticeSessionView({ pattern, sentenceIndex, groupIndex, onBack, onNext, isLastSentence, progressLabel, onScored, progress, onMasteryUpdated, auto }: Props) {
     const [sessionState, setSessionState] = useState<SessionState>('idle');
     // 共用麥克風：進練習就暖機，離開練習才關（docs/plans/mic-warmup.md）
     const mic = useMicSession('語言模型練習');
@@ -146,6 +180,8 @@ export default function PatternPracticeSessionView({ pattern, sentenceIndex, gro
     const sessionStateRef = useRef<SessionState>('idle');
     const [promptAudioUrls, setPromptAudioUrls] = useState<string[] | null>(null);
     const [promptAudioLoading, setPromptAudioLoading] = useState(false);
+    /** promptAudioUrls 是哪一段題目文字的語音（自動練習要確定是這一句的才播） */
+    const [promptAudioKey, setPromptAudioKey] = useState<string | null>(null);
     const [hasAnswerAudio, setHasAnswerAudio] = useState(false);
     // 結果畫面：這次真的寫入的熟練度增加量（>0 才顯示）、是否一字不差、總分跑動
     const [masteryGain, setMasteryGain] = useState<number | null>(null);
@@ -165,9 +201,38 @@ export default function PatternPracticeSessionView({ pattern, sentenceIndex, gro
     const recordedAudioRef = useRef<HTMLAudioElement>(null);
     const playbackUrlRef = useRef<string | null>(null);
     const lastRecordingRef = useRef<{ blob: Blob; durationSec: number } | null>(null);
+    // 這次錄音「有聲音」累計的毫秒數（自動練習判斷沒有聲音）
+    const voicedMsRef = useRef(0);
+    const lastFrameAtRef = useRef(0);
+
+    // ── 自動練習（docs/plans/review-auto-and-proverb.md A 段）──
+    const isAuto = !!auto;
+    const isAutoRef = useRef(isAuto);
+    isAutoRef.current = isAuto;
+    const autoRef = useRef(auto);
+    autoRef.current = auto;
+    /** 目前在跑的作答編號（auto.token 的鏡像，給非同步回呼核對） */
+    const autoTokenRef = useRef<string | null>(null);
+    const [autoStage, setAutoStage] = useState<{ token: string; stage: 'cue' | 'prompt' | 'recording' | 'done' } | null>(null);
+    const autoStageRef = useRef(autoStage);
+    autoStageRef.current = autoStage;
+    const autoTimersRef = useRef<number[]>([]);
+    const cueRetriedForRef = useRef<string | null>(null);
+    const playbackDoneForRef = useRef<string | null>(null);
+    const [autoNotice, setAutoNotice] = useState<string | null>(null);
+    /** 按「開始」時的靜音解鎖播放：播題目前要等它結束（否則它的 pause 會把題目停掉） */
+    const autoUnlockRef = useRef<Promise<unknown>>(Promise.resolve());
+    const clearAutoTimers = () => {
+        autoTimersRef.current.forEach(id => window.clearTimeout(id));
+        autoTimersRef.current = [];
+    };
+    const autoEmit = (token: string, event: AutoReviewEvent) => autoRef.current?.onEvent(token, event);
 
     const sentences = pattern.exampleSentences || [];
     const sentenceObj = sentences[sentenceIndex];
+    // 目前這一句的鍵：非同步結果（題目、評分）回來時核對，晚到的不覆蓋新的一句
+    const currentCueKeyRef = useRef('');
+    currentCueKeyRef.current = sentenceObj ? `${pattern.id}::${sentenceObj.id}` : '';
 
     // 目前的題目（v2）：舊題目不用，等重新產生
     const cue: PracticeCue | null = generatedCue
@@ -236,13 +301,18 @@ export default function PatternPracticeSessionView({ pattern, sentenceIndex, gro
     const generatePrompts = async () => {
         if (!sentenceObj || promptStatus === 'generating') return;
         setPromptStatus('generating'); setPromptError(null);
+        // 晚到的題目（已經換到別句）不可覆蓋新的一句（Codex）
+        const cueRequestKey = `${pattern.id}::${sentenceObj.id}`;
         try {
-            const next = await generateAndSavePracticeCue(pattern.id, sentenceObj.id, sentenceObj.text, pattern.text);
+            const prefetched = autoRef.current?.takePrefetchedCue?.(pattern.id, sentenceObj.id) || null;
+            const next = await (prefetched || generateAndSavePracticeCue(pattern.id, sentenceObj.id, sentenceObj.text, pattern.text));
+            if (currentCueKeyRef.current !== cueRequestKey) return;
             setGeneratedCue(next);
             setIsPromptReady(true);
             setPromptStatus('idle');
         } catch (err: any) {
             console.error('產生題目失敗:', err);
+            if (currentCueKeyRef.current !== cueRequestKey) return;
             setPromptError(err?.message || '產生題目失敗，請稍後再試');
             setPromptStatus('error');
         }
@@ -296,6 +366,7 @@ export default function PatternPracticeSessionView({ pattern, sentenceIndex, gro
                 playbackUrlRef.current = null;
             }
             cleanupAudio();
+            clearAutoTimers();
         };
     }, []);
 
@@ -307,10 +378,12 @@ export default function PatternPracticeSessionView({ pattern, sentenceIndex, gro
     // （iPhone 在使用者點擊畫面前會擋下自動播放，第一題可能需要手動按「播放題目」）
     useEffect(() => {
         let cancelled = false;
+        const key = promptKey;
         setPromptAudioUrls(null);
         const texts = promptKey ? promptKey.split('\n').filter(Boolean) : [];
         if (texts.length === 0) {
             setPromptAudioLoading(false);
+            setPromptAudioKey(key);
             return;
         }
         setPromptAudioLoading(true);
@@ -319,7 +392,9 @@ export default function PatternPracticeSessionView({ pattern, sentenceIndex, gro
             setPromptAudioLoading(false);
             const urls = results.filter((u): u is string => !!u);
             setPromptAudioUrls(urls.length ? urls : null);
-            if (urls.length && sessionStateRef.current === 'idle') {
+            setPromptAudioKey(key);
+            // 自動練習：由流程控制播完才錄音，這裡不自己播（否則會播兩次）
+            if (!isAutoRef.current && urls.length && sessionStateRef.current === 'idle') {
                 playSequence(urls);
             }
         });
@@ -343,12 +418,14 @@ export default function PatternPracticeSessionView({ pattern, sentenceIndex, gro
     }, [sentenceObj?.text]);
 
     useEffect(() => {
-        if (!isPromptReady && sentenceObj && autoGeneratedForRef.current !== sentenceObj.id) {
-            autoGeneratedForRef.current = sentenceObj.id;
+        // 用 patternId::sentenceId：句子 id 跨句型會重複（今日複習自動練習會連續練不同句型）
+        const genKey = sentenceObj ? `${pattern.id}::${sentenceObj.id}` : '';
+        if (!isPromptReady && sentenceObj && autoGeneratedForRef.current !== genKey) {
+            autoGeneratedForRef.current = genKey;
             generatePrompts();
         }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [isPromptReady, sentenceObj?.id]);
+    }, [isPromptReady, pattern.id, sentenceObj?.id]);
 
     // 進入練習時，幫這一組還沒有圖的句子補產看圖題圖片（同一組只觸發一次）
     useEffect(() => {
@@ -365,6 +442,111 @@ export default function PatternPracticeSessionView({ pattern, sentenceIndex, gro
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [pattern.id, groupIndex, sentenceObj?.groupIndex]);
 
+    // ── 自動練習：一句的流程（題目 → 播對方的話 → 馬上錄音）；評分與播放在 runScoring ──
+    /** 停止或換句：錄音中直接丟棄（不評分）；評分中照常完成（結果只回報、不前進） */
+    const cancelAutoRecording = () => {
+        const mr = mediaRecorderRef.current;
+        if (mr && mr.state === 'recording') {
+            mr.onstop = null;
+            mr.stop();
+            cleanupAudio();
+        }
+        mediaRecorderRef.current = null;   // 等麥克風收音中的也一併取消（waitForMicLive 會看到）
+        startingRef.current = false;
+        setMicPreparing(false);
+        if (sessionStateRef.current === 'recording') setSessionState('idle');
+    };
+
+    // 新的作答編號：開始這一句；null＝停止（宣告在換句重設之後，同一次更新時先重設再開始）
+    useEffect(() => {
+        const t = auto?.token ?? null;
+        const prev = autoTokenRef.current;
+        if (prev === t) return;
+        clearAutoTimers();
+        autoTokenRef.current = t;
+        if (prev !== null) cancelAutoRecording();
+        if (t === null) {
+            setAutoStage(null);
+            stopSpeech();
+            recordedAudioRef.current?.pause();
+            return;
+        }
+        setAutoNotice(null);
+        setAutoStage({ token: t, stage: 'cue' });
+        // 題目最多等 30 秒
+        autoTimersRef.current.push(window.setTimeout(() => {
+            const st = autoStageRef.current;
+            if (autoTokenRef.current !== t || !st || st.token !== t || st.stage !== 'cue') return;
+            setAutoStage({ token: t, stage: 'done' });
+            setAutoNotice('題目產生失敗，這句略過');
+            autoEmit(t, { type: 'cueFailed' });
+        }, AUTO_REVIEW_CUE_TIMEOUT_MS));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [auto?.token]);
+
+    // 題目：準備好就去播題目；產生失敗 → 再試 1 次，仍失敗就略過
+    useEffect(() => {
+        if (!autoStage || autoStage.stage !== 'cue') return;
+        const t = autoStage.token;
+        if (isPromptReady && cue) { setAutoStage({ token: t, stage: 'prompt' }); return; }
+        if (promptStatus === 'error') {
+            if (cueRetriedForRef.current !== t) {
+                cueRetriedForRef.current = t;
+                void generatePrompts();
+                return;
+            }
+            setAutoStage({ token: t, stage: 'done' });
+            setAutoNotice('題目產生失敗，這句略過');
+            autoEmit(t, { type: 'cueFailed' });
+        }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [autoStage, isPromptReady, promptStatus, !!cue]);
+
+    // 播「對方的話」，播完馬上錄音（擁有者決定）；沒有語音或播放失敗 → 等 1 秒再錄
+    useEffect(() => {
+        if (!autoStage || autoStage.stage !== 'prompt') return;
+        if (promptAudioLoading || promptAudioKey !== promptKey) return;   // 等這一句的語音
+        const t = autoStage.token;
+        setAutoStage({ token: t, stage: 'recording' });
+        let fired = false;
+        const go = () => {
+            if (fired) return;
+            fired = true;
+            if (autoTokenRef.current === t) void startRecording(t);
+        };
+        const urls = promptAudioUrls;
+        if (urls && urls.length) {
+            autoTimersRef.current.push(window.setTimeout(go, 30000));   // 保險：播放沒有結束
+            void autoUnlockRef.current.then(() => {
+                if (autoTokenRef.current === t && !fired) playSequence(urls, go);
+            });
+        } else {
+            autoTimersRef.current.push(window.setTimeout(go, 1000));
+        }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [autoStage, promptAudioKey, promptAudioLoading, promptKey]);
+
+    // 自動練習沒有「顯示文字」按鈕：這一句的題目語音無法播放時，直接顯示對方的話
+    useEffect(() => {
+        if (isAuto && promptKey && promptAudioKey === promptKey && !promptAudioLoading && !promptAudioUrls) setShowEnText(true);
+    }, [isAuto, promptKey, promptAudioKey, promptAudioLoading, promptAudioUrls]);
+
+    /** 「開始」／「繼續」：iPhone 只允許點擊當下解鎖播放與麥克風（之後的句子都沒有點擊） */
+    const handleAutoStartClick = () => {
+        const unlocks: Promise<unknown>[] = [];
+        for (const el of [recordedAudioRef.current, speechAudioRef.current]) {
+            if (!el) continue;
+            el.onended = null;
+            el.src = SILENT_AUDIO;
+            unlocks.push(el.play().then(() => el.pause()).catch(() => {}));
+        }
+        autoUnlockRef.current = Promise.all(unlocks);
+        mic.resume();
+        void mic.acquire().then(() => mic.resume()).catch(() => { /* 開始錄音時再回報 */ });
+        setErrorMsg(null);
+        autoRef.current?.onStart();
+    };
+
     const monitorVolume = () => {
         if (!analyserRef.current) return;
         
@@ -378,6 +560,10 @@ export default function PatternPracticeSessionView({ pattern, sentenceIndex, gro
             sum += dataArray[i];
         }
         const averageVolume = sum / bufferLength;
+        const frameNow = performance.now();
+        const frameMs = lastFrameAtRef.current ? Math.min(100, frameNow - lastFrameAtRef.current) : 0;
+        lastFrameAtRef.current = frameNow;
+        if (averageVolume >= 20) voicedMsRef.current += frameMs;
 
         if (averageVolume < 20) {
             if (silenceTimerRef.current === 0) {
@@ -403,7 +589,11 @@ export default function PatternPracticeSessionView({ pattern, sentenceIndex, gro
         requestAnimationFrameRef.current = requestAnimationFrame(monitorVolume);
     };
 
-    const runScoring = async (blob: Blob, durationSec: number) => {
+    // autoToken：自動練習的作答編號（手動為 undefined）；retried：自動練習評分失敗時已自動重試過 1 次
+    const runScoring = async (blob: Blob, durationSec: number, autoToken?: string, retried = false) => {
+        // 這次評分是哪一句的：換句後（例如停止再繼續）晚到的結果只回報，不覆蓋新句的畫面
+        const scoringKey = currentCueKeyRef.current;
+        const stale = () => currentCueKeyRef.current !== scoringKey;
         setSessionState('scoring');
         setErrorMsg(null);
         
@@ -412,15 +602,18 @@ export default function PatternPracticeSessionView({ pattern, sentenceIndex, gro
         try {
             // 參考原句轉文字（docs/plans/whisper-reference.md）：伺服器同時跑一次不帶原句的防補字
             const { text: transcribedText, model, referenced } = await transcribeRecordingDetailed(file, { reference: sentenceObj.text });
-            setUserText(transcribedText);
-            setTranscriber(transcriberLabel(model, referenced));
             const scores = calculateFinalScores(transcribedText, sentenceObj.text, durationSec);
-            setScoreResult(scores);
             // 【2026-11-07】錯 1 個字以內算通過（原句 3 字以內要全對）；看過單字提示這次不算（維持複習也視為沒有通過）
             const isExact = canAccumulateWithHint(scores, usedWordHintRef.current);
+            if (!stale()) {
+                setUserText(transcribedText);
+                setTranscriber(transcriberLabel(model, referenced));
+                setScoreResult(scores);
+                setLastExact(isExact);
+                setMasteryGain(null);
+            }
             onScored?.(sentenceObj.id, scores.total, isExact);
-            setLastExact(isExact);
-            setMasteryGain(null);
+            let gained = 0;
 
             if (isExact) {
                 const uid = auth.currentUser?.uid;
@@ -442,21 +635,38 @@ export default function PatternPracticeSessionView({ pattern, sentenceIndex, gro
                     const committed = written !== null ? (outcome as typeof outcome) : null;
                     if (committed) {
                         const o = committed as NonNullable<typeof outcome>;
-                        setCurrentMastery(o.newMastery);
-                        const gain = o.newMastery - o.oldMastery;
-                        setMasteryGain(gain > 0 ? gain : null);
+                        gained = Math.max(0, o.newMastery - o.oldMastery);
                         onMasteryUpdated?.(sentenceObj.id, o.oldMastery, o.newMastery);
-                        if (o.isBlockedByTier) {
-                            const targetDate = o.newNextAvailableAt || o.oldNextAvailableAt || now;
-                            const waitDays = getSydneyCalendarDaysDiff(now, targetDate);
-                            setTierBlockInfo({ blocked: true, waitDays: waitDays > 0 ? waitDays : 1 });
-                        } else {
-                            setTierBlockInfo(null);
+                        if (!stale()) {
+                            setCurrentMastery(o.newMastery);
+                            setMasteryGain(gained > 0 ? gained : null);
+                            if (o.isBlockedByTier) {
+                                const targetDate = o.newNextAvailableAt || o.oldNextAvailableAt || now;
+                                const waitDays = getSydneyCalendarDaysDiff(now, targetDate);
+                                setTierBlockInfo({ blocked: true, waitDays: waitDays > 0 ? waitDays : 1 });
+                            } else {
+                                setTierBlockInfo(null);
+                            }
                         }
                     }
                 }
             }
+            // 自動練習的「作答完成」：熟練度交易結束後才回報（倒數不會早於寫入，Codex）
+            if (autoToken) autoEmit(autoToken, { type: 'scored', passed: isExact, total: scores.total, gained });
+            if (stale()) return;
             setSessionState('scored');
+
+            // 自動練習：已經停止或換句 → 不播放
+            if (autoToken && autoTokenRef.current !== autoToken) return;
+            const playbackDone = () => {
+                if (!autoToken || playbackDoneForRef.current === autoToken) return;
+                playbackDoneForRef.current = autoToken;
+                autoEmit(autoToken, { type: 'playbackDone' });
+            };
+            if (autoToken) {
+                // 保險：答案語音或自己的錄音沒有正常結束，最多等「錄音長度＋15 秒」就開始倒數
+                autoTimersRef.current.push(window.setTimeout(playbackDone, Math.round(durationSec * 1000) + 15000));
+            }
 
             if (recordedAudioRef.current) {
                 if (playbackUrlRef.current) {
@@ -464,11 +674,16 @@ export default function PatternPracticeSessionView({ pattern, sentenceIndex, gro
                 }
                 const url = URL.createObjectURL(blob);
                 playbackUrlRef.current = url;
-                recordedAudioRef.current.src = url;
-                recordedAudioRef.current.currentTime = 0;
+                const rec = recordedAudioRef.current;
+                rec.src = url;
+                rec.currentTime = 0;
                 // 先播放正確答案，播完再播放自己的錄音；沒有答案語音時直接播錄音
                 const playRecording = () => {
-                    recordedAudioRef.current?.play().catch(() => {});
+                    if (autoToken) {
+                        if (autoTokenRef.current !== autoToken) return;
+                        rec.onended = () => { rec.onended = null; playbackDone(); };
+                    }
+                    rec.play().catch(() => { rec.onended = null; playbackDone(); });
                 };
                 const answerUrl = answerAudioUrlRef.current;
                 if (answerUrl) {
@@ -476,21 +691,31 @@ export default function PatternPracticeSessionView({ pattern, sentenceIndex, gro
                 } else {
                     playRecording();
                 }
+            } else {
+                playbackDone();
             }
         } catch (err: any) {
             console.error("Scoring error:", err);
-            setErrorMsg("語音辨識或評分失敗，可以重試評分或重新錄一次");
+            // 自動練習：自動重試 1 次，仍失敗就略過（擁有者決定）
+            if (autoToken && !retried && autoTokenRef.current === autoToken && !stale()) {
+                return runScoring(blob, durationSec, autoToken, true);
+            }
+            if (autoToken) autoEmit(autoToken, { type: 'scoreFailed' });
+            if (stale()) return;
+            setErrorMsg(autoToken ? "語音辨識或評分失敗（已重試 1 次），這句略過" : "語音辨識或評分失敗，可以重試評分或重新錄一次");
             setSessionState('scoreError');
         }
     };
 
-    const startRecording = async () => {
+    // autoToken：自動練習（題目播完自動開始，沒有點擊）；手動為 undefined
+    const startRecording = async (autoToken?: string) => {
         // iPhone 只允許「使用者點擊當下」啟動播放，所以必須在任何 await 之前先解鎖錄音播放器
-        if (recordedAudioRef.current) {
+        // （自動練習已在按「開始」時解鎖，這裡不再播靜音，以免打斷）
+        if (!autoToken && recordedAudioRef.current) {
             recordedAudioRef.current.src = SILENT_AUDIO;
             recordedAudioRef.current.play().then(() => recordedAudioRef.current?.pause()).catch(() => {});
         }
-        if (speechAudioRef.current) {
+        if (!autoToken && speechAudioRef.current) {
             const speechEl = speechAudioRef.current;
             speechEl.onended = null;
             speechEl.src = SILENT_AUDIO;
@@ -505,6 +730,12 @@ export default function PatternPracticeSessionView({ pattern, sentenceIndex, gro
         try {
             const h = await mic.acquire();
             mic.resume();
+            // 自動練習：等麥克風期間已停止或換句 → 不開始
+            if (autoToken && autoTokenRef.current !== autoToken) {
+                startingRef.current = false;
+                setMicPreparing(false);
+                return;
+            }
             
             const mimeType = getSupportedMimeType();
             const mediaRecorder = new MediaRecorder(h.stream, mimeType ? { mimeType } : undefined);
@@ -513,6 +744,8 @@ export default function PatternPracticeSessionView({ pattern, sentenceIndex, gro
             silenceTimerRef.current = 0;
             heardSpeechRef.current = false;
             lastSoundAtRef.current = 0;
+            voicedMsRef.current = 0;
+            lastFrameAtRef.current = 0;
             analyserRef.current = h.analyser;
 
             mediaRecorder.ondataavailable = (e) => {
@@ -527,7 +760,17 @@ export default function PatternPracticeSessionView({ pattern, sentenceIndex, gro
                 const durationSec = practiceDurationSec(recordingStartTimeRef.current, lastSoundAtRef.current, Date.now());
                 const blob = new Blob(audioChunksRef.current, { type: mediaRecorder.mimeType || 'audio/webm' });
                 lastRecordingRef.current = { blob, durationSec };
-                runScoring(blob, durationSec);
+                if (autoToken) {
+                    // 自動練習：整段錄音有聲音的時間不到 SILENT_VOICED_MS → 沒有聲音，不送評分（Grok）
+                    if (voicedMsRef.current < SILENT_VOICED_MS) {
+                        setSessionState('idle');
+                        setAutoNotice('沒有偵測到聲音，這句不評分');
+                        autoEmit(autoToken, { type: 'silent' });
+                        return;
+                    }
+                    autoEmit(autoToken, { type: 'submitted' });
+                }
+                runScoring(blob, durationSec, autoToken);
             };
 
             mediaRecorder.start();
@@ -548,6 +791,7 @@ export default function PatternPracticeSessionView({ pattern, sentenceIndex, gro
             console.error("Recording error:", err);
             setErrorMsg("無法取得麥克風權限");
             setSessionState('idle');
+            if (autoToken) autoEmit(autoToken, { type: 'micFailed' });
         }
     };
 
@@ -637,7 +881,7 @@ export default function PatternPracticeSessionView({ pattern, sentenceIndex, gro
                     <ChevronLeft size={22} aria-hidden="true" />
                 </IconButton>
                 <div className="min-w-0 flex-1">
-                    <h2 className="truncate text-[15px] font-medium tracking-wide text-ink">念出來練習</h2>
+                    <h2 className="truncate text-[15px] font-medium tracking-wide text-ink">{auto ? auto.title : '念出來練習'}</h2>
                     {progressLabel && <p className="text-[13px] text-muted">{progressLabel}</p>}
                 </div>
             </header>
@@ -648,9 +892,26 @@ export default function PatternPracticeSessionView({ pattern, sentenceIndex, gro
             )}
 
             <main className="flex flex-1 flex-col px-7 pt-8 pb-6 sm:px-10 lg:px-14 lg:pt-10">
-                {!isPromptReady ? (
+                {auto?.showIntro ? (
+                    <div className="mx-auto flex w-full max-w-md flex-1 flex-col justify-center gap-7">
+                        <div className="flex flex-col gap-2">
+                            <h1 className="text-[26px] font-bold tracking-wide text-ink">{auto.title}</h1>
+                            <p className="text-[15px] text-muted">共 {auto.total} 句</p>
+                        </div>
+                        <ul className="flex flex-col gap-2 border-y border-line py-5 text-[15px] leading-relaxed text-ink">
+                            <li>題目播完馬上開始錄音：5 秒內開口，講完停 2.5 秒自動送出</li>
+                            <li>評分後播正確答案和你的錄音，倒數 5 秒換下一句</li>
+                            <li>照常計算熟練度；連續 2 句沒有聲音會自動停止</li>
+                            <li>鎖定螢幕或切到其他 App 會停止，可以再按「繼續」</li>
+                        </ul>
+                        <div className="flex flex-col gap-3">
+                            <Button size="lg" fullWidth onClick={handleAutoStartClick} icon={<Play size={18} aria-hidden="true" />}>{auto.introLabel}</Button>
+                            <Button variant="secondary" size="lg" fullWidth onClick={onBack}>返回</Button>
+                        </div>
+                    </div>
+                ) : !isPromptReady ? (
                     <div className="flex flex-1 flex-col items-center justify-center gap-4 py-10 text-center" aria-live="polite">
-                        {promptStatus === 'error' ? (
+                        {promptStatus === 'error' && !isAuto ? (
                             <>
                                 <p role="alert" className="flex items-start gap-2 text-[15px] font-medium text-danger">
                                     <AlertCircle size={18} className="mt-0.5 shrink-0" aria-hidden="true" />
@@ -704,7 +965,7 @@ export default function PatternPracticeSessionView({ pattern, sentenceIndex, gro
                                             <span lang="en" className="font-reading text-[19px]">{cue.partnerLineEn}</span>
                                         </p>
                                     ) : (
-                                        <p className="text-[15px] leading-relaxed text-muted">先聽對方說的話，再用你造的那句話回答。聽不清楚可以按「顯示文字」。</p>
+                                        <p className="text-[15px] leading-relaxed text-muted">{isAuto ? '先聽對方說的話，播完馬上用你造的那句話回答。' : '先聽對方說的話，再用你造的那句話回答。聽不清楚可以按「顯示文字」。'}</p>
                                     )}
                                     {/* 擁有者 2026-11-28：「你想表達」不播語音，直接顯示 */}
                                     <p className="leading-relaxed text-ink break-words">
@@ -725,7 +986,7 @@ export default function PatternPracticeSessionView({ pattern, sentenceIndex, gro
                             {!scored && (
                                 <div className="flex flex-wrap gap-2">
                                     {/* 沒有「對方的話」可念（舊題目）就不顯示 */}
-                                    {hasPromptAudio && (
+                                    {!isAuto && hasPromptAudio && (
                                     <Button
                                         variant="secondary"
                                         size="sm"
@@ -736,13 +997,13 @@ export default function PatternPracticeSessionView({ pattern, sentenceIndex, gro
                                         {promptAudioLoading ? '語音準備中…' : promptAudioUrls ? '播放題目' : '語音暫時無法使用'}
                                     </Button>
                                     )}
-                                    {display.lang === 'en' && !showEnText && (
+                                    {!isAuto && display.lang === 'en' && !showEnText && (
                                         <Button variant="secondary" size="sm" onClick={() => setShowEnText(true)} icon={<Eye size={16} aria-hidden="true" />}>顯示文字</Button>
                                     )}
-                                    {(display.lang === 'en' || !display.pattern) && !showHint && (
+                                    {!isAuto && (display.lang === 'en' || !display.pattern) && !showHint && (
                                         <Button variant="secondary" size="sm" onClick={() => setShowHint(true)} icon={<Lightbulb size={16} aria-hidden="true" />}>看提示</Button>
                                     )}
-                                    {!showWords && wordBank.length > 0 && (
+                                    {!isAuto && !showWords && wordBank.length > 0 && (
                                         <Button variant="secondary" size="sm" onClick={revealWords}>看單字提示</Button>
                                     )}
                                 </div>
@@ -899,17 +1160,49 @@ export default function PatternPracticeSessionView({ pattern, sentenceIndex, gro
             </main>
 
             {/* 動作列：手機固定在練習畫面捲動區底部，題目很長也按得到 */}
-            {isPromptReady && (
+            {(isPromptReady || (isAuto && !auto?.showIntro)) && (
                 <div className="sticky bottom-0 z-10 border-t border-line/70 bg-ground/95 @[60rem]:static px-6 pt-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] backdrop-blur-md sm:px-10 lg:px-14 @[60rem]:border-t-0 @[60rem]:bg-transparent @[60rem]:backdrop-blur-none">
                     <div className={`max-w-[680px] ${scored || sessionState === 'scoreError'
                         // 有結果時按鈕在右欄結果下方；待錄音、錄音中、評分中時錄音鈕在左欄題目下方
                         ? '@[60rem]:ml-auto @[60rem]:w-[440px] @[60rem]:max-w-none'
                         : '@[60rem]:mr-auto @[60rem]:w-[min(100%,560px)]'}`}>
+                        {auto && !auto.showIntro ? (
+                            <div className="flex flex-col items-center gap-3" aria-live="polite">
+                                {autoNotice && <p className="text-center text-sm font-medium text-warn">{autoNotice}</p>}
+                                {auto.phase === 'countdown' ? (
+                                    <>
+                                        <p className="text-sm text-muted tabular-nums">{auto.countdown} 秒後下一句</p>
+                                        <div className="grid w-full grid-cols-2 gap-3">
+                                            <Button variant="secondary" size="lg" onClick={auto.onStop} icon={<Square size={16} aria-hidden="true" />} className="px-4">停止</Button>
+                                            <Button size="lg" onClick={auto.onSkip} icon={<SkipForward size={18} aria-hidden="true" />} className="px-4">立即下一句</Button>
+                                        </div>
+                                    </>
+                                ) : (
+                                    <>
+                                        {sessionState === 'recording' ? (
+                                            <span className="flex items-center gap-2.5 text-sm font-medium text-ink">
+                                                <span className="size-3 rounded-full bg-danger animate-breathe" aria-hidden="true" />聆聽中…（講完自動送出）
+                                            </span>
+                                        ) : sessionState === 'scoring' ? (
+                                            <span className="flex items-center gap-2 text-sm font-medium text-ink"><Loader2 size={16} className="animate-spin text-accent" aria-hidden="true" />分析語音與評分中…</span>
+                                        ) : scored ? (
+                                            <span className="text-sm text-muted">播放正確答案和你的錄音…</span>
+                                        ) : !autoNotice && sessionState !== 'scoreError' ? (
+                                            <span className="flex items-center gap-2 text-sm text-muted">
+                                                {micPreparing || !isPromptReady || promptAudioLoading ? <Loader2 size={15} className="animate-spin" aria-hidden="true" /> : <Volume2 size={16} aria-hidden="true" />}
+                                                {!isPromptReady ? '準備題目中…' : micPreparing ? '麥克風準備中…' : '播放題目，播完就開始錄音'}
+                                            </span>
+                                        ) : null}
+                                        <Button variant="secondary" size="lg" fullWidth onClick={auto.onStop} icon={<Square size={16} aria-hidden="true" />}>停止自動練習</Button>
+                                    </>
+                                )}
+                            </div>
+                        ) : <>
                         {sessionState === 'idle' && (
                             <div className="flex flex-col items-center gap-2">
                                 <button
                                     type="button"
-                                    onClick={startRecording}
+                                    onClick={() => { void startRecording(); }}
                                     disabled={micPreparing}
                                     aria-label={micPreparing ? '準備中…' : '開始錄音'}
                                     className="flex size-20 items-center justify-center rounded-full bg-accent text-on-accent shadow-[0_12px_28px_-10px_rgb(31_122_92/0.6)] transition-[filter,transform] hover:brightness-110 active:scale-95 disabled:opacity-70 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-accent dark:shadow-none"
@@ -986,6 +1279,7 @@ export default function PatternPracticeSessionView({ pattern, sentenceIndex, gro
                                 )}
                             </div>
                         )}
+                        </>}
                     </div>
                 </div>
             )}

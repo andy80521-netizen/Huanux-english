@@ -112,3 +112,11 @@ export async function prefetchSpeech(texts: string[]): Promise<void> {
     console.warn('[語音] 預先產生流程失敗:', err);
   }
 }
+
+/**
+ * 預先產生一句的題目與答案語音：只有「對方的話」（中、英）與原句，
+ * 不含「你想說的意思」（擁有者 2026-11-28：意思不播放）
+ */
+export function prefetchSentenceSpeech(s: { partnerLineZh?: string; partnerLineEn?: string; text?: string }): Promise<void> {
+  return prefetchSpeech([s.partnerLineZh || '', s.partnerLineEn || '', s.text || '']);
+}
