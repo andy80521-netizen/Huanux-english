@@ -93,8 +93,41 @@
 9. 👀 萃取一句含諺語的教材句子，出現「諺語」
 10. 👀 造句時選語組，沒用到時不能存
 
+## 委員會第一輪＋Codex 整合（2026-11-28，待擁有者決定）
+成員：Gemini 3.8 Flash、Nemotron、DeepSeek、Grok 有回覆；Poolside 失敗。Codex：2 項 P1（🔴）、5 項 P2（🟠）。
+
+### 已對照程式確認的關鍵問題（全部要修進做法）
+1. 🔴 **卡片入口第一句無法解鎖播放器**（Codex、DeepSeek、Grok）：按卡片時 `PatternPracticeSessionView` 還沒掛載，兩個 `<audio>` 在子元件內（630–633 行），點擊當下解鎖不到 → 第一句題目在 iPhone 會被擋
+2. 🔴 **跨句型句子 ID 會撞**（Codex、Grok）：句子 ID 是 `p_${groupIndex}_${i}`（`LanguageModelPracticeView.tsx:209`），`maintenanceScoresRef`、`sessionAfter`、`onScored` 只用 sentenceId；第二層混合佇列 A 句型會覆蓋 B → 一律改用 `patternId::sentenceId`
+3. 🟠 **維持複習結算只支援一張卡**（Codex、Grok、DeepSeek）：現在 `sessionQueue` 結束才 `finishMaintenance`；`computeMaintenanceOutcome` 只看傳入的 results，**少一句也會結算**（2 句通過＋1 句缺席＝通過）→ 每張維持卡分桶記錄，三句都有結果才結算，缺任一句（沒聲音、出題失敗、評分失敗）＝沒做完
+4. 🟠 **完成訊號**（Codex）：`onScored` 在熟練度交易前就發出（421 行），`onMasteryUpdated` 只在通過且寫入成功時發出（448 行）→ 新增「作答完成」事件（通過與否、交易結果、增量），交易完成才可倒數
+5. 🟠 **晚到的題目覆蓋新句**（Codex）：`generatePrompts` 成功回呼直接 `setGeneratedCue`（236–247 行）沒核對是哪一句 → 回呼核對句子鍵與世代
+6. 🟠 **沒開口仍送評分**（Grok）：`onstop` 一律 `runScoring` → 自動模式沒開口改走「沒有聲音」
+7. 🟠 **題目會播兩次**（Grok）：`promptKey` effect 在 idle 自動播 → 自動模式關掉，改由流程控制播完才錄音
+8. 🟠 **諺語會被原形化與複審刪除**（Codex、Grok）：`EXTRACTION_RULES`「動詞用原形」「不要整段照抄」（176、173 行）與複審第 1 項（302 行）會把 The early bird catches the worm 改成 catch 或刪掉 → 諺語保留公認完整措辭，萃取與複審同一套定義
+9. 🟠 **語組檢查可以被繞過**（Codex、Grok）：`checkSentence` 回應是白名單（`ai-text.ts`），`handleAddSeed`（示範例句加入）是第二條存檔路徑 → 有選語組時只有 `collocationUsed === true` 才可存，缺欄位／錯型別／API 失敗都不可；換語組或取消時作廢舊檢查；兩條路徑共用 `canSaveSentence`
+10. 🟡 草案寫錯：只有「看單字提示」會讓這次不加熟練度，「看提示」不會（`canAccumulateWithHint`）→ 自動模式仍全部隱藏提示類按鈕（理由改為「自動模式沒有手動操作」）
+11. 🟡 「畫面順序」在寬螢幕不成立（維持複習在側欄）→ 佇列依資料順序：維持卡在前、一般卡在後
+12. 🟡 練當前句時先產生下一句的題目（Grok），減少等待
+13. 🟡 答案語音、自己的錄音播放失敗或不結束 → 保險計時（比照自動跟讀）
+
+### 委員會建議、Claude 採納
+- 流程控制新寫 `src/utils/autoReview.ts`（不可直接用 `createAutoSession`：它會略過已精熟，維持句全是 1000）
+- `PatternPracticeSessionView` 加 `mode: 'auto'` 與回呼；手動流程不變；不可加會隨換句改變的 `key`
+- 洗牌用 Fisher–Yates，可注入亂數供測試
+- 佇列開始時固定快照，之後 Firestore 更新不改這次佇列
+- `normalizeExtractedPatterns` 只收精確的 `'proverb'`；`isAcceptablePatternText` 諺語改用英文單字上限 25，不套用固定字 6 與空格規則
+- 造句檢查與示範例句提示詞傳 `category`；諺語允許整句引用與常見變體；`buildPracticeCuePrompt` 的 `meaningEn` 不可用諺語原文（保留）
+- 語組「被用在哪些句子」：用已載入的句型清單過濾，不加索引、不改舊資料；語組被刪後句子顯示快照文字
+- Firestore 規則不在 repo：若規則限制 `category` 值，寫入諺語會失敗 → 列 👀 預覽網站實測
+
+### 駁回的意見
+- 諺語只造 1 組 10 句（Gemini）：擁有者已決定「跟結構句型、片語一樣 10 組 × 10 句」
+- 每次打字即時查 Firestore 找語組（Nemotron 方案 A）：句型清單已在畫面上，前端過濾即可
+- 自動模式「題目產生失敗」也停止整場（無人）：擁有者規劃為略過
+
 ## 需要擁有者決定的問題（委員會後整理）
-（待整理）
+見 PR #54 規劃報告（2026-11-28）
 
 ## 不要做的事
 - 不改評分標準、熟練度、間隔複習規則、維持複習的通過條件
@@ -114,3 +147,4 @@
 
 ## 進度紀錄
 - 2026-11-28 建立規劃草案，送委員會第一輪
+- 2026-11-28 委員會＋Codex 回覆，整合完成，待擁有者決定
