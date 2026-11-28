@@ -8,6 +8,7 @@ import {
 import { validCuePayload, validCueCheckPayload, sanitizePracticeCue, sanitizeCueCheckAnswer } from '../shared/practiceCue';
 import { transcriptFromGeminiResponse } from '../shared/transcribe';
 import { PATTERN_CATEGORIES, isAcceptablePatternText, normalizeExtractedPatterns } from '../shared/extractNormalize';
+import { normalizeCollocationText, normalizeCollocationResult, buildCollocationCheckAddon } from '../shared/collocationCheck';
 import {
     buildCheckSentencePrompt,
     buildPracticeCuePrompt,
@@ -99,7 +100,10 @@ export default async (req: Request) => {
             }
             // 類別選填：諺語有額外規則；不認得的值當作沒傳（docs/plans/review-auto-and-proverb.md ①）
             const category = typeof payload.category === 'string' && PATTERN_CATEGORIES.includes(payload.category) ? payload.category : undefined;
-            const prompt = buildCheckSentencePrompt(payload.patternText, payload.userSentence, category);
+            // 語組選填（②）：語組本身不單獨造句，所以語組句型不帶語組
+            const collocationText = category === 'collocation' ? undefined : normalizeCollocationText(payload.collocationText);
+            const prompt = buildCheckSentencePrompt(payload.patternText, payload.userSentence, category)
+                + (collocationText ? buildCollocationCheckAddon(collocationText) : '');
             const config = { temperature: 0.2 };
             const text = await callQualityText(task, prompt, config.temperature);
             if (!text) {
@@ -126,7 +130,8 @@ export default async (req: Request) => {
                     // 修改範圍由程式依單字差異判斷，不採用 AI 的判斷
                     suggestedRevisionScope: revisionScope(payload.userSentence, revision),
                     ...(revisionNotes.length > 0 ? { revisionNotes } : {})
-                } : {})
+                } : {}),
+                ...normalizeCollocationResult(parsed, collocationText)
             };
         } else if (task === 'practiceCue') {
             if (!validCuePayload(payload)) {

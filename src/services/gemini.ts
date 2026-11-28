@@ -372,6 +372,19 @@ export async function checkSentenceQuality(
     return callAiText('checkSentence', { patternText, userSentence, category });
 }
 
+/** 造句時選了語組（②）：同一個檢查，多傳語組文字，回傳 collocationUsed（只有 true 才算用到） */
+export async function checkSentenceWithCollocation(
+    patternText: string,
+    userSentence: string,
+    category: string | undefined,
+    collocationText: string
+  ): Promise<Awaited<ReturnType<typeof checkSentenceQuality>> & {
+      collocationUsed?: boolean;
+      collocationComment?: string;
+  }> {
+    return callAiText('checkSentence', { patternText, userSentence, category, collocationText });
+}
+
 
 export async function generatePracticeCue(
   sentenceText: string,
