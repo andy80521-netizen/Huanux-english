@@ -7,7 +7,7 @@ import PageEnter from './ui/PageEnter';
 
 export interface PatternFilterState {
     search: string;
-    category: 'all' | 'structural' | 'phrase' | 'collocation';
+    category: 'all' | 'structural' | 'phrase' | 'collocation' | 'proverb';
     primaryCategory: string;
     situationTag: string | null;
 }

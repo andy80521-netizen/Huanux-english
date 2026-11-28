@@ -146,7 +146,8 @@ export default function LanguageModelListView({ tabs, onPatternClick, filters, o
     const categoryLabels: Record<string, string> = {
         'structural': '結構句型',
         'phrase': '片語',
-        'collocation': '語組'
+        'collocation': '語組',
+        'proverb': '諺語'
     };
 
     // 篩選運算（不寫回資料庫）
@@ -223,7 +224,7 @@ export default function LanguageModelListView({ tabs, onPatternClick, filters, o
     // 規則 C：使用者修改搜尋文字或類型時，若因此造成原本的選取失效，在同一次更新中一併重設
     const updateFiltersWithValidation = (
         newSearch: string,
-        newCategory: 'all' | 'structural' | 'phrase' | 'collocation',
+        newCategory: 'all' | 'structural' | 'phrase' | 'collocation' | 'proverb',
         targetPrimaryCategory: string,
         targetSituationTag: string | null
     ) => {
@@ -266,7 +267,7 @@ export default function LanguageModelListView({ tabs, onPatternClick, filters, o
         updateFiltersWithValidation('', filters.category, filters.primaryCategory, filters.situationTag);
     };
 
-    const handleCategorySelect = (cat: 'all' | 'structural' | 'phrase' | 'collocation') => {
+    const handleCategorySelect = (cat: 'all' | 'structural' | 'phrase' | 'collocation' | 'proverb') => {
         updateFiltersWithValidation(filters.search, cat, filters.primaryCategory, filters.situationTag);
     };
 
@@ -396,7 +397,7 @@ export default function LanguageModelListView({ tabs, onPatternClick, filters, o
                     <div className="flex flex-col gap-2">
                         {filterHeading('類型')}
                         <div role="group" aria-label="類型" className="-mx-5 flex gap-1.5 overflow-x-auto px-5 pb-0.5 [scrollbar-width:none] sm:-mx-8 sm:px-8 lg:mx-0 lg:flex-wrap lg:overflow-visible lg:px-0">
-                            {(['all', 'structural', 'phrase', 'collocation'] as const).map(catKey => (
+                            {(['all', 'structural', 'phrase', 'proverb', 'collocation'] as const).map(catKey => (
                                 <Chip key={catKey} on={filters.category === catKey} onClick={() => handleCategorySelect(catKey)}>
                                     {catKey === 'all' ? '全部' : categoryLabels[catKey]}
                                 </Chip>

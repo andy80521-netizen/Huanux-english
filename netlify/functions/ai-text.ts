@@ -7,6 +7,7 @@ import {
 } from '../shared/sentenceAnalysis';
 import { validCuePayload, validCueCheckPayload, sanitizePracticeCue, sanitizeCueCheckAnswer } from '../shared/practiceCue';
 import { transcriptFromGeminiResponse } from '../shared/transcribe';
+import { PATTERN_CATEGORIES, isAcceptablePatternText, normalizeExtractedPatterns } from '../shared/extractNormalize';
 import {
     buildCheckSentencePrompt,
     buildPracticeCuePrompt,
@@ -47,53 +48,6 @@ function revisionScope(original: string, revised: string): 'partial' | 'whole' {
 }
 
 // 句型的固定字中，不算「有內容」的基本文法字
-const FUNCTION_WORDS = new Set([
-    'the', 'a', 'an', 'is', 'are', 'was', 'were', 'be', 'been', 'am', 'to', 'in', 'on', 'at', 'of', 'for', 'and', 'or',
-    'it', 'its', "it's", 'this', 'that', 'these', 'those', 'has', 'have', 'had', 'do', 'does', 'did', 'will', 'can',
-    'with', 'by', 'from', 'as', 'there'
-]);
-
-// 萃取品質把關：空格太多、或拿掉空格後只剩基本文法字的項目不採用
-function isAcceptablePatternText(category: string, text: string): boolean {
-    const slots = text.match(/\[[^\]]+\]/g) || [];
-    const fixedWords = (text.replace(/\[[^\]]+\]/g, ' ').toLowerCase().match(/[a-z']+/g) || []);
-    const contentWords = fixedWords.filter(w => !FUNCTION_WORDS.has(w));
-    if (contentWords.length === 0) return false;
-    if (fixedWords.length > 6) return false;                                   // 固定字太多＝照抄原句片段
-    if (category === 'structural' && slots.length > 3) return false;
-    if (category !== 'structural' && slots.length > 2) return false;
-    return true;
-}
-
-// 萃取結果整理：只保留格式正確、通過品質把關的項目，最多 max 個；沒有值得萃取的句型時回傳空陣列
-function normalizeExtractedPatterns(parsed: any, max: number): any[] {
-    if (!Array.isArray(parsed)) {
-        throw new Error('回傳格式不是陣列');
-    }
-    const strList = (v: any, maxLen: number) => (Array.isArray(v) ? v : [])
-        .filter((x: any) => typeof x === 'string' && x.trim())
-        .map((x: string) => x.trim().slice(0, maxLen));
-    const items = parsed
-        .filter((p: any) => p && ['structural', 'phrase', 'collocation'].includes(p.category) && typeof p.text === 'string' && p.text.trim())
-        .filter((p: any) => typeof p.learningPoint === 'string' && p.learningPoint.trim())
-        .filter((p: any) => isAcceptablePatternText(p.category, p.text.trim()))
-        .slice(0, max)
-        .map((p: any) => ({
-            category: p.category,
-            text: p.text.trim().slice(0, 300),
-            meaningZh: String(p.meaningZh || '').trim().slice(0, 500),
-            learningPoint: p.learningPoint.trim().slice(0, 300),
-            usageContext: String(p.usageContext || '').trim().slice(0, 1000),
-            primaryCategory: p.primaryCategory,
-            situationTags: strList(p.situationTags, 30).slice(0, 8),
-            seedExamples: (Array.isArray(p.seedExamples) ? p.seedExamples : [])
-                .filter((e: any) => e && typeof e.en === 'string' && e.en.trim() && typeof e.zh === 'string')
-                .map((e: any) => ({ en: e.en.trim().slice(0, 500), zh: e.zh.trim().slice(0, 500) }))
-                .slice(0, 10)
-        }));
-    return normalizePrimaryCategories(items);
-}
-
 export default async (req: Request) => {
     if (req.method !== 'POST') return json(405, { error: 'Method Not Allowed' });
 
@@ -143,7 +97,9 @@ export default async (req: Request) => {
             ) {
                 return json(400, { error: '輸入格式不正確' });
             }
-            const prompt = buildCheckSentencePrompt(payload.patternText, payload.userSentence);
+            // 類別選填：諺語有額外規則；不認得的值當作沒傳（docs/plans/review-auto-and-proverb.md ①）
+            const category = typeof payload.category === 'string' && PATTERN_CATEGORIES.includes(payload.category) ? payload.category : undefined;
+            const prompt = buildCheckSentencePrompt(payload.patternText, payload.userSentence, category);
             const config = { temperature: 0.2 };
             const text = await callQualityText(task, prompt, config.temperature);
             if (!text) {
@@ -383,7 +339,7 @@ export default async (req: Request) => {
                 typeof sentenceText !== 'string' || sentenceText.length < 1 || sentenceText.length > 1000 ||
                 !Array.isArray(candidates) || candidates.length < 1 || candidates.length > 3 ||
                 !candidates.every((c: any) => c &&
-                    ['structural', 'phrase', 'collocation'].includes(c.category) &&
+                    PATTERN_CATEGORIES.includes(c.category) &&
                     typeof c.text === 'string' && c.text.length >= 1 && c.text.length <= 300 &&
                     typeof c.meaningZh === 'string' && c.meaningZh.length <= 500 &&
                     typeof c.learningPoint === 'string' && c.learningPoint.length <= 300)

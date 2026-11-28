@@ -358,7 +358,8 @@ export async function extractPatternsFromSentence(
 
 export async function checkSentenceQuality(
     patternText: string,
-    userSentence: string
+    userSentence: string,
+    category?: string   // 句型類別（諺語有額外規則）
   ): Promise<{ 
       natural: boolean; 
       grammar: boolean; 
@@ -368,7 +369,7 @@ export async function checkSentenceQuality(
       suggestedRevisionScope?: 'whole' | 'partial';
       revisionNotes?: string[];
   }> {
-    return callAiText('checkSentence', { patternText, userSentence });
+    return callAiText('checkSentence', { patternText, userSentence, category });
 }
 
 

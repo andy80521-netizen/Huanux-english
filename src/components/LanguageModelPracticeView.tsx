@@ -170,7 +170,7 @@ export default function LanguageModelPracticeView({ pattern, groupIndex, onBack 
         setCheckResult(null);
 
         try {
-            const result = await checkSentenceQuality(pattern.text, trimmed);
+            const result = await checkSentenceQuality(pattern.text, trimmed, pattern.category);
             setCheckResult(result);
             setAttemptCountForCurrent(prev => prev + 1);
         } catch (err: any) {
@@ -258,7 +258,7 @@ export default function LanguageModelPracticeView({ pattern, groupIndex, onBack 
 
             // 示範例句也要經過造句檢查：完全通過且沒有建議才直接加入；
             // 否則帶入輸入框並顯示檢查結果，由使用者決定（採用建議或確認送出）
-            const result = await checkSentenceQuality(pattern.text, text);
+            const result = await checkSentenceQuality(pattern.text, text, pattern.category);
             const passed = result.natural && result.grammar && result.spelling;
             if (!passed || result.suggestedRevision) {
                 setInputText(text);

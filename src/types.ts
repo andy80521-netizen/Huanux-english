@@ -39,7 +39,7 @@ export interface Material {
 }
 
 // ===== 語言模型 =====
-export type PatternCategory = 'structural' | 'phrase' | 'collocation';
+export type PatternCategory = 'structural' | 'phrase' | 'collocation' | 'proverb';
 // 對應使用者既有框架：結構句型 Structural Patterns / 片語 Phrases / 語組 Collocations
 
 export interface PatternExampleSentence {
