@@ -58,7 +58,7 @@ export async function generateAndSavePracticeCue(
   });
 
   // 題目存好後，背景預先產生題目與答案原句的語音
-  void prefetchSpeech([cue.partnerLineZh || '', cue.meaningZh, cue.partnerLineEn || '', cue.meaningEn || '', sentenceText]);
+  void prefetchSpeech([cue.partnerLineZh || '', cue.partnerLineEn || '', sentenceText]);   // 「你想說的意思」不播放，不產生（擁有者 2026-11-28）
 
   return cue;
 }
