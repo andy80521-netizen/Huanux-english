@@ -74,6 +74,7 @@ Claude 每完成一個功能就更新這份文件；開工前先讀。累積約 
 - 句子解析（PR #51）：Netlify 同步函式上限目前是 60 秒（官方文件），不是 10 秒；`callGeminiFreeThenPaid` 原本沒有整體截止時間，長任務要傳 `deadline`。AI 不可回傳原句文字（意群只回切點編號、從原句切）。React StrictMode 下 `useEffect(() => () => { ref = false })` 會讓旗標永遠是 false：初始化時要設回 true（Codex）。會因錄音而卸載的面板，進行中的請求與未存結果要放在服務層（Codex）
 - 漏洞修正（PR #52）：AI 回應「HTTP 200 但截斷或格式壞掉」也要走備援（`callQualityTextTimed` 的 `validate`；Groq 看 `finish_reason`）。讀出存檔一律先整理格式（App 沒有 ErrorBoundary，壞資料會白屏）。原句切片類資料不可逐段截斷。錄音中麥克風音軌 `ended` 會讓 MediaRecorder 正常 stop：要另外偵測、不評分（Codex）。前端長請求要有截止時間，清 inflight 時確認仍是同一個請求
 - 諺語（PR #54）：新增句型類別要同時改 `PatternCategory`、四個元件的類別標籤、篩選清單、`netlify/shared/extractNormalize.ts` 的 `PATTERN_CATEGORIES`（萃取與萃取審查共用）。萃取規則（原形、不整句照抄、最多 6 個固定字）都是為片語與句型設計的，整句類別要明確寫例外；造句檢查提示詞只在 proverb 時多加規則，其他類別輸出不可變。Firestore 規則不在 repo，新類別值要在預覽網站實測能存
+- 語組選用（PR #55）：「沒選」的值要統一成 `null`：`ref.current?.id` 沒選時是 `undefined`，跟存下的 `null` 比較永遠不相等（Codex 抓到，示範例句的檢查結果會被清掉）→ 用 `collocationIdOf()`。舊 PR 的驗收測試固定了函式呼叫形式時，新功能另開函式（`checkSentenceWithCollocation`、提示詞附加段），不要改舊測試
 ## 防作弊機制的已知限制（2026-10-25 多輪攻擊測試後）
 - 「把斷言改弱」「mock 掉被測程式」「程式偵測測試環境」只能列為 ⚠️ 注意事項，無法自動判定是否作弊，要靠審查者與完成報告說明
 - Claude 若繞過 `gh_ai.py` 直接用 `gh api` 留言，留言會被當成擁有者的發言（Claude 使用擁有者帳號）；只能靠規則遵守
@@ -200,3 +201,5 @@ Claude 每完成一個功能就更新這份文件；開工前先讀。累積約 
 | 漏洞審查（PR #52，審查） | Gemini | 1 | 1 | 逾時提示兩層括號；閉包抓上一句為誤判 |
 | 諺語＋語組＋自動練習（PR #54，規劃） | Codex／Gemini／Nemotron／DeepSeek／Grok | — | — | 逐條整合在規劃文件；三個 PR 共用 |
 | 諺語（PR #54，審查） | Codex／Gemini | 0 | 0 | 皆無意見 |
+| 語組選用（PR #55，審查） | Codex | 1 | 0 | 沒選語組 undefined／null 比較，示範例句檢查結果被清掉 |
+| 語組選用（PR #55，審查） | Gemini | 0 | 0 | 兩輪無意見 |
