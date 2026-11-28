@@ -126,8 +126,13 @@ export interface AutoReviewDeps {
     onResult?: (item: AutoReviewItem, result: AutoItemResult) => void;
 }
 
+/** 每一場自動練習的編號（作答編號以它開頭，跨場次不會重複；Codex） */
+let sessionSeq = 0;
+
 export function createAutoReview(deps: AutoReviewDeps) {
     const { queue } = deps;
+    sessionSeq += 1;
+    const id = `s${sessionSeq}`;
     let started = false;
     let active = false;
     let phase: AutoReviewPhase = 'off';
@@ -192,7 +197,7 @@ export function createAutoReview(deps: AutoReviewDeps) {
         clearTimer();
         index = i;
         run += 1;
-        token = `${run}:${i}`;
+        token = `${id}:${run}:${i}`;
         tokenIndex.set(token, i);
         advancedFor = null;
         phase = 'running';
@@ -333,6 +338,8 @@ export function createAutoReview(deps: AutoReviewDeps) {
         },
 
         view,
+        /** 這一場的編號；作答編號一律以「編號:」開頭 */
+        id,
         results: (): Record<string, AutoItemResult> => ({ ...results }),
     };
 }

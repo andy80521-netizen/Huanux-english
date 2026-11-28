@@ -133,7 +133,8 @@ export default function TodayReviewView({ tabs }: { tabs?: React.ReactNode }) {
     const [autoIntro, setAutoIntro] = useState(false);
     const [autoMaint, setAutoMaint] = useState<Record<string, AutoMaintenanceState>>({});
     const autoCtlRef = useRef<AutoReview | null>(null);
-    const autoSettledRef = useRef<Set<string>>(new Set());
+    /** 每一場的控制器（依編號）：停止後晚到的評分只回到原本那一場，不流進新的一場（Codex） */
+    const autoCtlsRef = useRef<Map<string, AutoReview>>(new Map());
     const cuePrefetchRef = useRef<Map<string, Promise<PracticeCue & { cueVerified: boolean }>>>(new Map());
     const patternsRef = useRef(patterns);
     patternsRef.current = patterns;
@@ -380,42 +381,48 @@ export default function TodayReviewView({ tabs }: { tabs?: React.ReactNode }) {
         }, order);
         if (queue.length === 0) return;
         autoCtlRef.current?.stop('navigate');
-        autoSettledRef.current = new Set();
         cuePrefetchRef.current = new Map();
         setAutoMaint({});
-        const ctl = createAutoReview({
+        const settled = new Set<string>();
+        let ctl: AutoReview | null = null;
+        ctl = createAutoReview({
             queue,
-            onChange: setAutoView,
+            // 舊場次（已離開）的變化不更新畫面
+            onChange: (v) => { if (autoCtlRef.current === ctl) setAutoView(v); },
             onResult: (item) => {
-                if (!item.maintenanceOf) return;
-                settleAutoMaintenance(queue, item.maintenanceOf);
+                if (!item.maintenanceOf || !ctl) return;
+                settleAutoMaintenance(ctl, queue, settled, item.maintenanceOf);
             },
         });
         autoCtlRef.current = ctl;
+        autoCtlsRef.current.set(ctl.id, ctl);
         setAutoRun({ title, queue, maintenance: maint.map(m => ({ patternId: m.pattern.id, text: m.pattern.text })) });
         setAutoView(ctl.view());
         setAutoIntro(true);
     };
 
     /** 維持卡 3 句都有評分結果就結算（即使之後在倒數中停止也算，擁有者決定）；缺任一句＝沒做完 */
-    const settleAutoMaintenance = (queue: AutoReviewItem[], patternId: string) => {
-        const ctl = autoCtlRef.current;
-        if (!ctl || autoSettledRef.current.has(patternId)) return;
+    // 一律用「那一場」的控制器與佇列（停止離開後晚到的第 3 句仍照原場次結算，畫面只顯示目前這一場）
+    const settleAutoMaintenance = (ctl: AutoReview, queue: AutoReviewItem[], settled: Set<string>, patternId: string) => {
+        if (settled.has(patternId)) return;
+        const show = (st: AutoMaintenanceState) => {
+            if (autoCtlRef.current === ctl) setAutoMaint(prev => ({ ...prev, [patternId]: st }));
+        };
         const r = maintenanceSettlement(queue, ctl.results(), patternId);
         if (!('scores' in r)) {
             if (r.incomplete) {
-                autoSettledRef.current.add(patternId);
-                setAutoMaint(prev => ({ ...prev, [patternId]: { kind: 'incomplete' } }));
+                settled.add(patternId);
+                show({ kind: 'incomplete' });
             }
             return;
         }
-        autoSettledRef.current.add(patternId);
-        setAutoMaint(prev => ({ ...prev, [patternId]: { kind: 'saving' } }));
+        settled.add(patternId);
+        show({ kind: 'saving' });
         applyMaintenanceResult(patternId, r.scores)
-            .then(outcome => setAutoMaint(prev => ({ ...prev, [patternId]: outcome ? { kind: 'result', outcome } : { kind: 'already' } })))
+            .then(outcome => show(outcome ? { kind: 'result', outcome } : { kind: 'already' }))
             .catch((err: any) => {
                 console.error('[維持複習] 自動練習儲存結果失敗:', err);
-                setAutoMaint(prev => ({ ...prev, [patternId]: { kind: 'error', message: err?.message || '儲存結果失敗' } }));
+                show({ kind: 'error', message: err?.message || '儲存結果失敗' });
             });
     };
 
@@ -429,7 +436,8 @@ export default function TodayReviewView({ tabs }: { tabs?: React.ReactNode }) {
     };
 
     const handleAutoEvent = (token: string, ev: AutoReviewEvent) => {
-        const ctl = autoCtlRef.current;
+        // 依作答編號找回原本那一場（不是目前這一場就只記錄結果，不會影響目前畫面）
+        const ctl = autoCtlsRef.current.get(token.split(':')[0]);
         if (!ctl) return;
         switch (ev.type) {
             case 'submitted': ctl.submitted(token); break;
