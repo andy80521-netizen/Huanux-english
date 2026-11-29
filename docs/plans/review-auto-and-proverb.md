@@ -2,7 +2,7 @@
 
 - **級別**：大（新增 AI 提示詞規則與新的資料欄位／類別；涉及萃取、造句檢查、複習三個流程）
 - **PR**：#54
-- **狀態**：已核准（擁有者 2026-11-28）；① 諺語已 Merge（PR #54）；② 語組選用完成，待擁有者試用與 Merge（PR #55）；下一步 ③ 自動練習
+- **狀態**：已核准（擁有者 2026-11-28）；① 諺語已 Merge（PR #54）；② 語組選用已 Merge（PR #55）；③ 自動練習完成，待擁有者 iPhone 試用與 Merge（PR #56）
 
 ## 目標
 1. **語言模型複習自動練習**（像影子跟讀的自動跟讀）：自動出題 → 錄音 → 評分 → 播正確答案與自己的錄音 → 倒數 → 下一句，直到按停止
@@ -159,3 +159,10 @@
 - 2026-11-28 ① 驗收測試 `81f286c`；實作 `0da16fd`；check.sh 通過（1285 測試）；verify／guard 通過；Codex、Gemini 審查皆無意見。下一步：擁有者試用 Merge 後，從最新 main 開 ② 語組選用
 - 2026-11-28 擁有者 Merge PR #54。② 驗收測試 `be5a8d1`（`tests/collocationPick.test.ts`）。為了不改 ① 的驗收測試（它固定了 `checkSentenceQuality` 與 `buildCheckSentencePrompt` 的呼叫形式），語組檢查另開 `checkSentenceWithCollocation`，提示詞用 `buildCollocationCheckAddon` 接在原提示詞後面；語組詳情的「被用在哪些句子」打開時讀一次全部句型（詳情頁沒有已載入的清單）
 - 2026-11-28 ② 實作 `cd9a2c4`；審查第 1 輪 Codex 1 項（沒選語組 undefined／null）→ 修正 `403ba29`＋補測試；第 2 輪 Codex、Gemini 無意見。下一步：擁有者試用 Merge 後，從最新 main 開 ③ 自動練習
+- 2026-11-29 擁有者 Merge PR #55。③ 驗收測試 `75510b4`（`tests/autoReview.test.ts`）。實作：
+  - 流程控制 `src/utils/autoReview.ts`（佇列快照、Fisher–Yates、作答編號 token、每個編號最多前進一次、停止後晚到結果仍計入、繼續從沒有結果的句子接著做、維持卡分桶 `maintenanceSettlement`）
+  - `PatternPracticeSessionView` 加 `auto`（AutoReviewBridge）：開始畫面在練習畫面內（這一下解鎖兩個播放器與麥克風）、題目 → 播對方的話 → 馬上錄音、沒有聲音不送評分、評分失敗自動重試 1 次、交易完成才回報、保險計時；手動流程不變
+  - `TodayReviewView`：每張卡「自動・順序／隨機」、標題下「全部自動・順序／隨機」、鎖屏／切 App 停止、Wake Lock、預先產生下一句題目（練習畫面取用，不重複呼叫 AI）、結果視窗（含維持複習結算、沒通過清單、繼續）
+  - 自查修正：題目自動產生原本只用 sentenceId 判斷（跨句型 p_0_0 會被略過）→ 改 patternId::sentenceId；開始時靜音解鎖的 pause 可能停掉第一題 → 等解鎖結束再播
+  - 為了不改 PR #53 的驗收測試：預先產生語音改用 `prefetchSentenceSpeech`（只含對方的話與原句）；語音失敗時顯示對方的話改用 effect 設定 showEnText
+- 2026-11-29 ③ 實作 `26daf79`；審查第 1 輪 Codex 2 項（🔴 跨場次晚到評分、🟠 上一句產生中擋住新句）→ 修正 `1cb48bf`＋`tests/autoReviewRound1.test.ts`；第 2 輪 Codex、Gemini 無意見。三個 PR 全部完成；下一步：擁有者 iPhone 試用、Merge；更新 Project 規格補充
