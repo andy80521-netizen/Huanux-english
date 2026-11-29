@@ -33,6 +33,10 @@ export async function listPatternsFromSentence(materialId: string, sentence: { i
     .filter(p => isPatternFromSentence(p, materialId, sentence));
 }
 
+// 只送四種類別：舊資料若有其他值，後端會拒絕整個比對（就變成全部不比對直接存）
+const KNOWN_CATEGORIES = ['structural', 'phrase', 'collocation', 'proverb'];
+const isKnownCategory = (c: unknown): c is string => typeof c === 'string' && KNOWN_CATEGORIES.includes(c);
+
 // 萃取後存檔：先與既有句型比對，重複的不建立（改把來源例句加進既有句型），變體／近義建立並互相記錄關係
 export async function savePatternsWithDedup(
   candidates: PatternCandidate[],
@@ -50,8 +54,8 @@ export async function savePatternsWithDedup(
   if (candidates.length > 0 && (existing.length > 0 || candidates.length > 1)) {
     try {
       relations = await classifyPatterns(
-        candidates.map(c => ({ text: (c.text || '').slice(0, 300), meaningZh: (c.meaningZh || '').slice(0, 500) })),
-        existing.map(p => ({ id: p.id, text: (p.text || '').slice(0, 300), meaningZh: (p.meaningZh || '').slice(0, 500) }))
+        candidates.map(c => ({ text: (c.text || '').slice(0, 300), meaningZh: (c.meaningZh || '').slice(0, 500), ...(isKnownCategory(c.category) ? { category: c.category } : {}) })),
+        existing.map(p => ({ id: p.id, text: (p.text || '').slice(0, 300), meaningZh: (p.meaningZh || '').slice(0, 500), ...(isKnownCategory(p.category) ? { category: p.category } : {}) }))
       );
     } catch (err) {
       console.warn('[萃取] 句型比對失敗，全部照常存檔:', err);

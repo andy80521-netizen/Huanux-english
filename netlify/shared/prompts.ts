@@ -326,7 +326,7 @@ ${list}
 5. 是否只是字面一看就懂的組合、或單字等級的名詞（例如 daily news podcast、show notes）？是就刪除
 6. 結構句型拿掉方括號空格後，剩下的字是否只是把原句挖空？是就刪除
 
-[proverb]（諺語）項目：上面第 1、2、5、6 項不適用（諺語本來就是完整句子，不改原形、不挖空）。改成檢查：
+[proverb]（諺語）項目：上面第 1、2、5、6 項不適用（諺語本來就是完整句子，不改原形、不挖空）。第 3 項：完整諺語和它裡面的慣用語不算重疊，兩個都保留。改成檢查：
 - 這是不是一句公認、廣為流傳的英文諺語？只是慣用語（例如 break the ice）或普通句子就刪除
 - text 是不是公認的完整說法？只寫了半句或變體就修正成標準完整說法
 
@@ -356,13 +356,17 @@ export const TRANSCRIBE_PROMPT = [
     "5. 只輸出英文轉錄結果本身：不要加引號、不要加任何說明或中文、不要用 markdown 格式。"
 ].join("\n");
 
+const CATEGORY_LABELS: Record<string, string> = { structural: '結構句型', phrase: '片語', collocation: '語組', proverb: '諺語' };
+/** 有類別才加「〔片語〕」之類的標示；沒有類別（舊資料）時與原本相同 */
+const categoryTag = (category?: string) => (category && CATEGORY_LABELS[category] ? `〔${CATEGORY_LABELS[category]}〕` : '');
+
 export function buildClassifyPatternsPrompt(
-    candidates: { text: string; meaningZh: string }[],
-    existing: { id: string; text: string; meaningZh: string }[]
+    candidates: { text: string; meaningZh: string; category?: string }[],
+    existing: { id: string; text: string; meaningZh: string; category?: string }[]
 ): string {
-    const candidateList = candidates.map((c, i) => `${i}. ${c.text}（${c.meaningZh}）`).join('\n');
+    const candidateList = candidates.map((c, i) => `${i}. ${c.text}（${c.meaningZh}）${categoryTag(c.category)}`).join('\n');
     const existingList = existing.length > 0
-        ? existing.map(e => `[${e.id}] ${e.text}（${e.meaningZh}）`).join('\n')
+        ? existing.map(e => `[${e.id}] ${e.text}（${e.meaningZh}）${categoryTag(e.category)}`).join('\n')
         : '無';
 
     return `你是英文句型庫的整理助手。請判斷每個「候選句型」和「既有句型」的關係，並檢查候選句型之間是否互相重複。
@@ -375,6 +379,7 @@ export function buildClassifyPatternsPrompt(
 
 判斷原則：
 - 只有非常確定是同一個句型時才標 duplicate；不確定時寧可標 variant 或 new
+- 類別不同（〔〕內的標示）而且一個包含另一個時（例如諺語 The early bird catches the worm 與片語 an early bird），不可標 duplicate，最多標 variant
 - duplicate 優先與既有句型比對，填 matchId；若只與排在它前面的候選句型重複，填 matchCandidateIndex
 - variant 與 synonym 只跟既有句型比對，必須填 matchId
 - 有多個符合時，選最接近的一個

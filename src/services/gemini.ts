@@ -521,8 +521,8 @@ export type PatternRelation = {
 };
 
 export async function classifyPatterns(
-  candidates: { text: string; meaningZh: string }[],
-  existing: { id: string; text: string; meaningZh: string }[]
+  candidates: { text: string; meaningZh: string; category?: string }[],   // 類別選填：不同類別互相包含時不算重複
+  existing: { id: string; text: string; meaningZh: string; category?: string }[]
 ): Promise<PatternRelation[]> {
     const data = await callAiText<{ results: PatternRelation[] }>('classifyPatterns', { candidates, existing });
     return data.results;
