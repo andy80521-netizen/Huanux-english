@@ -2,6 +2,7 @@ import { collection, doc, getDocs, setDoc, updateDoc, arrayUnion, query, where }
 import { db, auth, appId } from '../firebase';
 import { LanguagePattern } from '../types';
 import { classifyPatterns, PatternRelation } from './gemini';
+import { shouldTreatSameSourceVariantAsDuplicate } from '../utils/patternRelation';
 
 type PatternCandidate = Omit<LanguagePattern, 'id' | 'sourceMaterialId' | 'sourceLabel' | 'exampleSentences' | 'unlockedGroups'>;
 
@@ -71,7 +72,7 @@ export async function savePatternsWithDedup(
     // 重新萃取同一句時：對到「來源就是這一句」的既有句型的變體，視為重複（避免同一句產生重疊的句型）
     if (r.relation === 'variant' && r.matchId) {
       const target = existingById.get(r.matchId);
-      if (target && isPatternFromSentence(target, meta.sourceMaterialId, { id: meta.sourceSentenceId, text: meta.sourceExample?.en })) {
+      if (target && shouldTreatSameSourceVariantAsDuplicate(c, target, isPatternFromSentence(target, meta.sourceMaterialId, { id: meta.sourceSentenceId, text: meta.sourceExample?.en }))) {
         r = { ...r, relation: 'duplicate' };
       }
     }
