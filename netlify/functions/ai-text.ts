@@ -8,6 +8,7 @@ import {
 import { validCuePayload, validCueCheckPayload, sanitizePracticeCue, sanitizeCueCheckAnswer } from '../shared/practiceCue';
 import { transcriptFromGeminiResponse } from '../shared/transcribe';
 import { PATTERN_CATEGORIES, isAcceptablePatternText, normalizeExtractedPatterns } from '../shared/extractNormalize';
+import { enforceCategoryRelations } from '../shared/patternRelation';
 import { normalizeCollocationText, normalizeCollocationResult, buildCollocationCheckAddon } from '../shared/collocationCheck';
 import {
     buildCheckSentencePrompt,
@@ -258,8 +259,9 @@ export default async (req: Request) => {
             if (
                 !Array.isArray(candidates) || candidates.length < 1 || candidates.length > 50 ||
                 !Array.isArray(existing) || existing.length > 2000 ||
-                !candidates.every((c: any) => c && typeof c.text === 'string' && c.text.length >= 1 && c.text.length <= 300 && typeof c.meaningZh === 'string' && c.meaningZh.length <= 500) ||
-                !existing.every((e: any) => e && typeof e.id === 'string' && e.id.length >= 1 && e.id.length <= 100 && typeof e.text === 'string' && e.text.length <= 300 && typeof e.meaningZh === 'string' && e.meaningZh.length <= 500)
+                // 類別選填（擁有者 2026-11-29）：有傳就必須是四類之一
+                !candidates.every((c: any) => c && typeof c.text === 'string' && c.text.length >= 1 && c.text.length <= 300 && typeof c.meaningZh === 'string' && c.meaningZh.length <= 500 && (c.category === undefined || PATTERN_CATEGORIES.includes(c.category))) ||
+                !existing.every((e: any) => e && typeof e.id === 'string' && e.id.length >= 1 && e.id.length <= 100 && typeof e.text === 'string' && e.text.length <= 300 && typeof e.meaningZh === 'string' && e.meaningZh.length <= 500 && (e.category === undefined || PATTERN_CATEGORIES.includes(e.category)))
             ) {
                 return json(400, { error: '輸入格式不正確' });
             }
@@ -287,7 +289,8 @@ export default async (req: Request) => {
                 }
                 return { index: i, relation: 'new' };
             });
-            result = { results };
+            // 類別不同、文字不同不可算重複（不完全信任 AI 的判斷）
+            result = { results: enforceCategoryRelations(results, candidates, existing) };
         } else if (task === 'segmentMaterial') {
             const sentences = payload?.sentences;
             if (
