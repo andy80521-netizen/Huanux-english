@@ -26,3 +26,12 @@ describe('同一句重新萃取', () => {
     expect(s).toMatch(/shouldTreatSameSourceVariantAsDuplicate\(c, target, isPatternFromSentence\(/);
   });
 });
+
+describe('前後端的文字比對相同', () => {
+  it('sameNormalizedText 前端與後端輸出一致', async () => {
+    const front = (await import('../src/utils/patternRelation')) as any;
+    const back = (await import('../netlify/shared/patternRelation')) as any;
+    const pairs: [string, string][] = [['Make a decision!', 'make  a decision'], ['an early bird', 'The early bird'], ["don't", 'dont'], ['', ' '], ['A-B', 'a b']];
+    for (const [a, b] of pairs) expect(front.sameNormalizedText(a, b)).toBe(back.sameNormalizedText(a, b));
+  });
+});

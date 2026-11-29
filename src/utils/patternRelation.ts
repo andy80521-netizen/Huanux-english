@@ -1,6 +1,10 @@
-// 萃取存檔的關係判斷（前端）；文字比對與後端共用 netlify/shared/patternRelation.ts
+// 萃取存檔的關係判斷（前端；後端在 netlify/shared/patternRelation.ts 有同樣的「類別不同不算重複」規則）
 
-import { sameNormalizedText } from '../../netlify/shared/patternRelation';
+/** 只比英文字母與數字，不分大小寫、標點與空白（netlify/shared/patternRelation.ts 有同一份，測試確認兩者輸出相同） */
+export function sameNormalizedText(a: string, b: string): boolean {
+    const norm = (s: string) => (s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    return norm(a) === norm(b);
+}
 
 /** 類別不同、而且文字不同（例如諺語與它裡面的片語）：不可視為重複 */
 export function isDifferentCategoryItem(a: { text: string; category?: string }, b: { text: string; category?: string }): boolean {
