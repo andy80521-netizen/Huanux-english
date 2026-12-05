@@ -91,7 +91,7 @@ export function maintenanceSettlement(
 }
 
 export type AutoReviewPhase = 'off' | 'running' | 'reviewing' | 'countdown';
-export type AutoReviewStopReason = 'user' | 'end' | 'silent' | 'hidden' | 'navigate' | 'mic';
+export type AutoReviewStopReason = 'user' | 'end' | 'silent' | 'hidden' | 'navigate' | 'mic' | 'micDenied';
 
 export interface AutoReviewSummary {
     /** 有結果的句子（評分完成＋沒有聲音） */
@@ -332,10 +332,24 @@ export function createAutoReview(deps: AutoReviewDeps) {
             advance();
         },
 
-        /** 麥克風無法使用：停止（可以按「繼續」） */
-        micFailed(t: string | null) {
+        /** 麥克風無法使用：停止（可以按「繼續」）；權限被拒（denied）另外標示，繼續也沒用（PR #60 審查） */
+        micFailed(t: string | null, denied = false) {
             if (!isCurrent(t)) return;
-            finish('mic');
+            finish(denied ? 'micDenied' : 'mic');
+        },
+
+        /**
+         * 按「繼續」會再做幾句：沒有結果、或結果是「沒有聲音」，而且不在評分中（與 resume 規則相同；PR #60 審查）。
+         * 權限被拒時是 0（繼續也沒用）
+         */
+        resumableCount(): number {
+            if (active || !started || stopReason === 'micDenied') return 0;
+            let n = 0;
+            queue.forEach((it, i) => {
+                const r = results[it.key];
+                if ((!r || r.status === 'silent') && !pending.has(i)) n += 1;
+            });
+            return n;
         },
 
         /** 「立即下一句」（只在看結果或倒數時有效） */
@@ -357,3 +371,35 @@ export function createAutoReview(deps: AutoReviewDeps) {
 }
 
 export type AutoReview = ReturnType<typeof createAutoReview>;
+
+/**
+ * 題目產生請求的共用表（docs/plans/auto-review-fixes.md #14；PR #60 審查）：
+ * - 同一句進行中的請求共用，不重複呼叫 AI（跨場次，離開不清空）
+ * - 成功的結果保留 keepMs（等 Firestore 快照回來），失敗立即移除（下次重新產生）
+ * - 進行太久（staleMs）的請求視為卡住，下次重新產生
+ */
+export function createCueRequests<T>(
+    generate: (key: string) => Promise<T>,
+    opts: { keepMs?: number; staleMs?: number; now?: () => number } = {}
+) {
+    const keepMs = opts.keepMs ?? 60000;
+    const staleMs = opts.staleMs ?? AUTO_REVIEW_CUE_TIMEOUT_MS;
+    const now = opts.now ?? Date.now;
+    const map = new Map<string, { promise: Promise<T>; startedAt: number; doneAt: number | null }>();
+    return {
+        request(key: string): Promise<T> {
+            const e = map.get(key);
+            const t = now();
+            if (e && (e.doneAt !== null ? t - e.doneAt < keepMs : t - e.startedAt < staleMs)) return e.promise;
+            const promise = generate(key);
+            const entry = { promise, startedAt: t, doneAt: null as number | null };
+            map.set(key, entry);
+            promise.then(
+                () => { entry.doneAt = now(); },
+                () => { if (map.get(key) === entry) map.delete(key); },
+            );
+            return promise;
+        },
+        has(key: string): boolean { return map.has(key); },
+    };
+}

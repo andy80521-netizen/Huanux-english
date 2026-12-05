@@ -11,7 +11,7 @@ import { sessionHighlights } from '../utils/sessionHighlights';
 import BadgeSeal from './ui/BadgeSeal';
 import { prefetchSpeech, prefetchSentenceSpeech } from '../services/speech';
 import { needsMaintenanceInit, initMaintenance, isMaintenanceDue, pickMaintenanceSentences, applyMaintenanceResult, MaintenanceOutcome, MAINTENANCE_SIZE, MAINTENANCE_PASS_COUNT } from '../services/maintenance';
-import { buildAutoReviewQueue, createAutoReview, maintenanceSettlement, AutoReview, AutoReviewItem, AutoReviewOrder, AutoReviewStopReason, AutoReviewView } from '../utils/autoReview';
+import { buildAutoReviewQueue, createAutoReview, createCueRequests, maintenanceSettlement, AutoReview, AutoReviewItem, AutoReviewOrder, AutoReviewStopReason, AutoReviewView } from '../utils/autoReview';
 import { generateAndSavePracticeCue } from '../services/practicePrompts';
 import { needsNewCue, PracticeCue } from '../utils/practiceCue';
 
@@ -55,6 +55,7 @@ const AUTO_STOP_TEXT: Partial<Record<AutoReviewStopReason, string>> = {
     silent: '連續 2 句沒有偵測到聲音，自動練習已停止',
     hidden: '畫面被關閉或切到其他 App，自動練習已停止',
     mic: '麥克風暫停了，按「繼續」再開始',
+    micDenied: '麥克風權限被關閉，請到 iPhone 的「設定」開啟這個 App 的麥克風後再試',
 };
 
 /** 系統是否開啟「減少動態效果」 */
@@ -136,7 +137,17 @@ export default function TodayReviewView({ tabs }: { tabs?: React.ReactNode }) {
     /** 每一場的控制器（依編號）：停止後晚到的評分只回到原本那一場，不流進新的一場（Codex） */
     const autoCtlsRef = useRef<Map<string, AutoReview>>(new Map());
     /** 進行中的題目產生（patternId::sentenceId）：跨場次共用、離開不清空，完成或失敗才移除（docs/plans/auto-review-fixes.md #14） */
-    const cueRequestsRef = useRef<Map<string, Promise<PracticeCue & { cueVerified: boolean }>>>(new Map());
+    const cueRequestsRef = useRef<ReturnType<typeof createCueRequests<PracticeCue & { cueVerified: boolean }>> | null>(null);
+    if (!cueRequestsRef.current) {
+        cueRequestsRef.current = createCueRequests((key) => {
+            const job = cueJobsRef.current.get(key);
+            cueJobsRef.current.delete(key);
+            if (!job) return Promise.reject(new Error('找不到要產生題目的句子'));
+            return generateAndSavePracticeCue(job.patternId, job.sentenceId, job.sentenceText, job.patternText);
+        });
+    }
+    /** requestCue 傳給共用表的參數（共用表只用 key） */
+    const cueJobsRef = useRef<Map<string, { patternId: string; sentenceId: string; sentenceText: string; patternText: string }>>(new Map());
     /** 目前這一場已結算（或判定沒做完）的維持卡 */
     const autoSettledRef = useRef<Set<string>>(new Set());
     /** 上一個找得到的句子：目前這句被刪時沿用，練習畫面不卸載（iPhone 解鎖才不會失效；#9） */
@@ -343,7 +354,7 @@ export default function TodayReviewView({ tabs }: { tabs?: React.ReactNode }) {
     useEffect(() => {
         if (!autoActive || !autoRun || !autoView) return;
         const next = autoRun.queue[autoView.index + 1];
-        if (!next || cueRequestsRef.current.has(next.key)) return;
+        if (!next || cueRequestsRef.current?.has(next.key)) return;
         const p = patternsRef.current.find(x => x.id === next.patternId);
         const sObj = p?.exampleSentences?.find(x => x.id === next.sentenceId);
         if (!p || !sObj) return;
@@ -456,14 +467,20 @@ export default function TodayReviewView({ tabs }: { tabs?: React.ReactNode }) {
             case 'scoreFailed': ctl.scoreFailed(token); break;
             case 'silent': ctl.silent(token); break;
             case 'cueFailed': ctl.cueFailed(token); break;
-            case 'micFailed': ctl.micFailed(token); break;
+            case 'micFailed': ctl.micFailed(token, !!ev.denied); break;
             case 'playbackDone': ctl.playbackDone(token); break;
         }
     };
 
-    /** 「繼續」會重做沒聲音的句子：因此被判成「沒做完」的維持卡重新判斷（#2） */
+    /** 「繼續」會重做沒聲音的句子：只有因此被判成「沒做完」的維持卡重新判斷（#2；PR #60 審查：題目失敗、評分失敗的照舊） */
     const reopenIncompleteMaintenance = () => {
-        const reopened = Object.keys(autoMaint).filter(pid => autoMaint[pid]?.kind === 'incomplete');
+        const ctl = autoCtlRef.current;
+        const run = autoRun;
+        if (!ctl || !run) return;
+        const results = ctl.results();
+        const hasSilent = (pid: string) => run.queue.some(it => it.maintenanceOf === pid && results[it.key]?.status === 'silent');
+        const hasOtherFailure = (pid: string) => run.queue.some(it => it.maintenanceOf === pid && ['cueError', 'scoreError', 'missing'].includes(results[it.key]?.status || ''));
+        const reopened = Object.keys(autoMaint).filter(pid => autoMaint[pid]?.kind === 'incomplete' && hasSilent(pid) && !hasOtherFailure(pid));
         if (reopened.length === 0) return;
         reopened.forEach(pid => autoSettledRef.current.delete(pid));
         setAutoMaint(prev => {
@@ -494,16 +511,11 @@ export default function TodayReviewView({ tabs }: { tabs?: React.ReactNode }) {
         exitAuto();
     };
 
-    /** 產生題目：同一句進行中的請求共用（跨場次），完成或失敗才移除（#14） */
+    /** 產生題目：同一句的請求跨場次共用（成功保留一段時間、失敗或卡住重新產生；#14） */
     const requestCue = (patternId: string, sentenceId: string, sentenceText: string, patternText: string) => {
         const key = `${patternId}::${sentenceId}`;
-        const existing = cueRequestsRef.current.get(key);
-        if (existing) return existing;
-        const promise = generateAndSavePracticeCue(patternId, sentenceId, sentenceText, patternText);
-        cueRequestsRef.current.set(key, promise);
-        const done = () => { if (cueRequestsRef.current.get(key) === promise) cueRequestsRef.current.delete(key); };
-        promise.then(done, done);
-        return promise;
+        cueJobsRef.current.set(key, { patternId, sentenceId, sentenceText, patternText });
+        return cueRequestsRef.current!.request(key);
     };
 
     const startSession = (group: ReviewGroup) => {
@@ -616,8 +628,9 @@ export default function TodayReviewView({ tabs }: { tabs?: React.ReactNode }) {
         const sIdx = itemMissing ? (lastAutoSentenceRef.current?.sentenceIndex ?? -1) : foundIdx;
         const finished = autoView.started && !autoView.active;
         const sum = autoView.summary;
-        const openLeft = autoRun.queue.length - Object.keys(autoCtlRef.current?.results() || {}).length - sum.pending;
-        const canResume = finished && autoView.stopReason !== 'end' && openLeft > 0;
+        // 與「繼續」的規則相同：沒聲音的句子會重做，所以也算在內（PR #60 審查）
+        const openLeft = finished ? (autoCtlRef.current?.resumableCount() ?? 0) : 0;
+        const canResume = openLeft > 0;
         const textOf = (key: string) => {
             const [pid, sid] = key.split('::');
             return patterns.find(x => x.id === pid)?.exampleSentences?.find(x => x.id === sid)?.text || '';
@@ -927,8 +940,8 @@ export default function TodayReviewView({ tabs }: { tabs?: React.ReactNode }) {
     /** 每張卡片下方的自動練習入口（第一層） */
     const autoButtons = (label: string, onPick: (order: AutoReviewOrder) => void) => (
         <div className="flex gap-2" role="group" aria-label={`${label}：自動練習`}>
-            <Button variant="secondary" size="sm" onClick={() => onPick('sequential')} icon={<Play size={14} aria-hidden="true" />}>自動・順序</Button>
-            <Button variant="secondary" size="sm" onClick={() => onPick('random')} icon={<Shuffle size={14} aria-hidden="true" />}>自動・隨機</Button>
+            <Button variant="secondary" size="sm" onClick={() => onPick('sequential')} icon={<Play size={14} aria-hidden="true" />} aria-label={`${label}：自動・順序`}>自動・順序</Button>
+            <Button variant="secondary" size="sm" onClick={() => onPick('random')} icon={<Shuffle size={14} aria-hidden="true" />} aria-label={`${label}：自動・隨機`}>自動・隨機</Button>
         </div>
     );
     const totalAutoCount = maintenanceItems.reduce((n, m) => n + m.sentences.length, 0) + reviewItems.length;
@@ -956,7 +969,7 @@ export default function TodayReviewView({ tabs }: { tabs?: React.ReactNode }) {
                     </span>
                     <ChevronRight size={18} className="shrink-0 text-muted" aria-hidden="true" />
                 </button>
-                {autoButtons(item.pattern.text, (order) => startAuto(order === 'random' ? '自動・隨機' : '自動・順序', [item], [], order))}
+                {autoButtons(`${item.pattern.text}（維持複習）`, (order) => startAuto(order === 'random' ? '自動・隨機' : '自動・順序', [item], [], order))}
                 </div>
             ))}
         </section>
@@ -1014,7 +1027,7 @@ export default function TodayReviewView({ tabs }: { tabs?: React.ReactNode }) {
                                                 <span className="shrink-0 text-xs text-muted tabular-nums">待練平均 {group.avgMastery} / 1000</span>
                                             </span>
                                         </button>
-                                        {autoButtons(group.pattern.text, (order) => startAuto(order === 'random' ? '自動・隨機' : '自動・順序', [], [group], order))}
+                                        {autoButtons(`${group.pattern.text}（第 ${group.groupIndex + 1} 組）`, (order) => startAuto(order === 'random' ? '自動・隨機' : '自動・順序', [], [group], order))}
                                         </div>
                                     );
                                 })}
