@@ -9,6 +9,10 @@ export const AUTO_REVIEW_COUNTDOWN_SEC = 5;
 export const AUTO_REVIEW_SILENT_STOP = 2;
 /** 題目還沒產生時最多等多久（毫秒），超過算「題目產生失敗」 */
 export const AUTO_REVIEW_CUE_TIMEOUT_MS = 30000;
+/** 自動模式最長錄音（毫秒）：環境一直有聲音時也會送出（docs/plans/auto-review-fixes.md #5） */
+export const AUTO_REVIEW_MAX_RECORD_MS = 20000;
+/** 自動模式轉文字逾時（毫秒）：算評分失敗，照規則重試 1 次（#11） */
+export const AUTO_REVIEW_SCORE_TIMEOUT_MS = 60000;
 
 export type AutoReviewOrder = 'sequential' | 'random';
 
@@ -263,9 +267,16 @@ export function createAutoReview(deps: AutoReviewDeps) {
             begin(0);
         },
 
-        /** 停止後「繼續」：從還沒有結果的句子接著做（評分中的那句不重做），摘要保留 */
+        /**
+         * 停止後「繼續」：從還沒有結果的句子接著做（評分中的那句不重做），摘要保留。
+         * 「沒有聲音」的句子重做（常是被叫走或麥克風暫停）；題目失敗、評分失敗照原規則略過
+         * （docs/plans/auto-review-fixes.md #2）
+         */
         resume() {
             if (active || !started) return;
+            for (const it of queue) {
+                if (results[it.key]?.status === 'silent') delete results[it.key];
+            }
             begin(0);
         },
 
@@ -305,6 +316,7 @@ export function createAutoReview(deps: AutoReviewDeps) {
         /** 評分失敗（已自動重試 1 次）：略過，倒數後下一句 */
         scoreFailed(t: string | null) {
             if (!record(t, { status: 'scoreError' }) || !isCurrent(t)) { emit(); return; }
+            silentStreak = 0;   // 有開口才會送評分（#10）
             startCountdown();
         },
 

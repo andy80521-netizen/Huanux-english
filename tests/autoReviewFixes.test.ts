@@ -96,9 +96,10 @@ describe('練習畫面', () => {
     expect(s).toContain('熟練度沒有存到');
   });
   it('#8 題目語音播放失敗：顯示對方的話、等 1 秒再錄音', () => {
+    // 實作時修改：PR #56 的測試固定了 playSequence(urls, go) 的寫法，播放失敗改用旗標在 go 裡判斷
     const s = pv();
-    expect(s).toMatch(/const playSequence = \(urls: string\[\], onEnded\?: \(\) => void, onError\?: \(\) => void\)/);
-    expect(s).toMatch(/playSequence\(urls, go, \(\) => \{\s*setShowEnText\(true\);/);
+    expect(s).toMatch(/el\.play\(\)\.catch\(\(\) => \{\s*speechFailedRef\.current = true;/);
+    expect(s).toMatch(/if \(speechFailedRef\.current\) \{\s*speechFailedRef\.current = false;\s*setShowEnText\(true\);\s*autoTimersRef\.current\.push\(window\.setTimeout\(record, 1000\)\);/);
   });
   it('#9 自動流程的步驟一律核對目前的作答編號', () => {
     const s = pv();
