@@ -30,7 +30,9 @@ describe('建立佇列', () => {
     const q = buildAutoReviewQueue({ maintenance: [], groups: [{ patternId: 'A', sentenceIds: ['x', 'x', 'y'] }] }, 'sequential');
     expect(q.map((it: any) => it.key)).toEqual(['A::x', 'A::y']);
   });
-  it('隨機：Fisher–Yates 全部打散（維持句與一般句混在一起），不重複不遺漏，可注入亂數', async () => {
+  // 擁有者 2026-12-05 改規格（並同意修改這條驗收測試）：隨機時維持卡的 3 句連在一起（卡內也打亂），
+  // 只打亂「維持卡」與「一般句」之間的順序；原本是全部打散（2026-11-28）
+  it('隨機：Fisher–Yates；維持卡 3 句連在一起、卡內也打亂，其餘打散；不重複不遺漏，可注入亂數', async () => {
     const { buildAutoReviewQueue, shuffled } = await mod();
     // Fisher–Yates：i 從尾到頭，j = floor(random * (i+1))
     expect(shuffled([1, 2, 3, 4], seq([0, 0, 0]))).toEqual([2, 3, 4, 1]);
@@ -38,7 +40,8 @@ describe('建立佇列', () => {
     const q = buildAutoReviewQueue(input, 'random', seq([0, 0, 0, 0, 0]));
     expect(q.map((it: any) => it.key).sort()).toEqual(['A::p_0_0', 'A::p_0_3', 'B::p_0_0', 'M::p_0_0', 'M::p_0_1', 'M::p_0_2']);
     expect(q.map((it: any) => it.key)).not.toEqual(buildAutoReviewQueue(input, 'sequential').map((it: any) => it.key));
-    expect(q[0].key).toBe('M::p_0_1');
+    // 先打亂卡內（[M0,M1,M2] → [M1,M2,M0]），再打亂單位（[M卡, A0, A3, B0] → [A0, A3, B0, M卡]）
+    expect(q.map((it: any) => it.key)).toEqual(['A::p_0_0', 'A::p_0_3', 'B::p_0_0', 'M::p_0_1', 'M::p_0_2', 'M::p_0_0']);
   });
   it('shuffled 不改動傳入的陣列', async () => {
     const { shuffled } = await mod();
