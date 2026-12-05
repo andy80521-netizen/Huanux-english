@@ -77,6 +77,13 @@ Claude 每完成一個功能就更新這份文件；開工前先讀。累積約 
 - 語組選用（PR #55）：「沒選」的值要統一成 `null`：`ref.current?.id` 沒選時是 `undefined`，跟存下的 `null` 比較永遠不相等（Codex 抓到，示範例句的檢查結果會被清掉）→ 用 `collocationIdOf()`。舊 PR 的驗收測試固定了函式呼叫形式時，新功能另開函式（`checkSentenceWithCollocation`、提示詞附加段），不要改舊測試
 - 自動練習（PR #56）：句子 id `p_<組>_<i>` 跨句型會重複，凡是「這一句」的判斷（題目自動產生、產生中、晚到結果、維持分桶）一律用 `patternId::sentenceId`。作答編號要跨場次唯一（`s<N>:…`），事件依編號找回原場次的控制器，否則停止→新的一場時，舊的評分會流進新場次（Codex 🔴）。「產生中」不可用元件層級的 `promptStatus` 擋，換句當次 render 還是上一句的狀態（Codex）。iPhone 解鎖用的靜音播放，它的 pause 會停掉緊接著播的題目 → 等解鎖結束再播。舊 PR 測試固定了 `prefetchSpeech(` 呼叫數與 `showEnText || scored ?` 字樣：新功能改用 helper 與 effect，不改舊測試
 - 萃取比對類別（PR #58）：`classifyPatterns` 原本只送 text／meaningZh，AI 不知道類別 → 諺語可能被判成它裡面那個片語的重複。修正要涵蓋**所有**會把關係改成 duplicate 的地方：後端 AI 結果（`enforceCategoryRelations`）之外，`patternSave` 的「同一句重新萃取、同來源變體＝重複」也要套例外（Codex 抓到）。送給後端的選填欄位要先過濾成已知值，否則舊資料一筆怪值就讓整個比對 400、退化成全部不比對
+- 自動練習修正（PR #60）：
+  - 自動模式（沒有點擊）一定要有麥克風三道保護：每句前 AudioContext 恢復檢查、收音確認逾時就停、錄音中音軌 ended／mute 或 AudioContext 被暫停就停；否則被 Siri、來電打斷會被誤報成「連續沒聲音」。「時間有前進」不代表有收音，要再取樣確認不是數位零
+  - 熟練度交易重試：寫入時沒有新的 `nextAvailableAt` 會保留舊值，判斷「第一次已提交」要比對實際寫入的值，不是計算結果（第 2 輪子代理抓到的 🔴）
+  - 手動模式收音逾時照常錄音（擁有者決定），任何新的 AudioContext 檢查都要先想手動模式會不會被誤判
+  - 「繼續」的入口數字要和 resume 的規則同一份（`resumableCount`），不要在畫面另外算
+  - 程式審查子代理首次使用：第 1 輪 3 個找到 9 條 🟡＋1 🟠（與 Codex 重疊）；第 2 輪 1 個只看新修改找到 🔴，Codex 沒抓到
+- GitHub（2026-12-02 起）：公開 repo 預設封鎖 `pull_request_target`。防作弊檢查、規劃委員會靠 repo「Settings → Actions → Policies」的政策「允許 AI 工作流程」（只放行 `ai-guard.yml`、`ai-council.yml` 的 `pull_request_target`）。看到 Startup failure 先檢查這條政策
 ## 防作弊機制的已知限制（2026-10-25 多輪攻擊測試後）
 - 「把斷言改弱」「mock 掉被測程式」「程式偵測測試環境」只能列為 ⚠️ 注意事項，無法自動判定是否作弊，要靠審查者與完成報告說明
 - Claude 若繞過 `gh_ai.py` 直接用 `gh api` 留言，留言會被當成擁有者的發言（Claude 使用擁有者帳號）；只能靠規則遵守
@@ -209,3 +216,6 @@ Claude 每完成一個功能就更新這份文件；開工前先讀。累積約 
 | 自動練習（PR #56，審查） | Gemini | 0 | 0 | 兩輪主要模型逾時／過載，改用 flash-lite，無意見 |
 | 萃取比對類別（PR #58，審查） | Codex | 1 | 0 | 同一句重新萃取時又改回重複 |
 | 萃取比對類別（PR #58，審查） | Gemini | 0 | 0 | 主要模型逾時，flash-lite 無意見 |
+| 自動練習修正（PR #60，審查） | Codex | 2 | 0 | 繼續入口沒算沒聲音句；收音逾時補救放過數位零 |
+| 自動練習修正（PR #60，審查） | Gemini | 0 | 0 | 三輪無意見 |
+| 自動練習修正（PR #60，審查） | 程式審查子代理 | 14 | 0 | 第 1 輪 3 個（去重後 2 🟠、9 🟡）；第 2 輪 1 個抓到 🔴 存檔重試判斷錯值 |

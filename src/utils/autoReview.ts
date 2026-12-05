@@ -9,6 +9,10 @@ export const AUTO_REVIEW_COUNTDOWN_SEC = 5;
 export const AUTO_REVIEW_SILENT_STOP = 2;
 /** 題目還沒產生時最多等多久（毫秒），超過算「題目產生失敗」 */
 export const AUTO_REVIEW_CUE_TIMEOUT_MS = 30000;
+/** 自動模式最長錄音（毫秒）：環境一直有聲音時也會送出（docs/plans/auto-review-fixes.md #5） */
+export const AUTO_REVIEW_MAX_RECORD_MS = 20000;
+/** 自動模式轉文字逾時（毫秒）：算評分失敗，照規則重試 1 次（#11） */
+export const AUTO_REVIEW_SCORE_TIMEOUT_MS = 60000;
 
 export type AutoReviewOrder = 'sequential' | 'random';
 
@@ -87,7 +91,7 @@ export function maintenanceSettlement(
 }
 
 export type AutoReviewPhase = 'off' | 'running' | 'reviewing' | 'countdown';
-export type AutoReviewStopReason = 'user' | 'end' | 'silent' | 'hidden' | 'navigate' | 'mic';
+export type AutoReviewStopReason = 'user' | 'end' | 'silent' | 'hidden' | 'navigate' | 'mic' | 'micDenied';
 
 export interface AutoReviewSummary {
     /** 有結果的句子（評分完成＋沒有聲音） */
@@ -263,9 +267,16 @@ export function createAutoReview(deps: AutoReviewDeps) {
             begin(0);
         },
 
-        /** 停止後「繼續」：從還沒有結果的句子接著做（評分中的那句不重做），摘要保留 */
+        /**
+         * 停止後「繼續」：從還沒有結果的句子接著做（評分中的那句不重做），摘要保留。
+         * 「沒有聲音」的句子重做（常是被叫走或麥克風暫停）；題目失敗、評分失敗照原規則略過
+         * （docs/plans/auto-review-fixes.md #2）
+         */
         resume() {
             if (active || !started) return;
+            for (const it of queue) {
+                if (results[it.key]?.status === 'silent') delete results[it.key];
+            }
             begin(0);
         },
 
@@ -305,6 +316,7 @@ export function createAutoReview(deps: AutoReviewDeps) {
         /** 評分失敗（已自動重試 1 次）：略過，倒數後下一句 */
         scoreFailed(t: string | null) {
             if (!record(t, { status: 'scoreError' }) || !isCurrent(t)) { emit(); return; }
+            silentStreak = 0;   // 有開口才會送評分（#10）
             startCountdown();
         },
 
@@ -320,10 +332,24 @@ export function createAutoReview(deps: AutoReviewDeps) {
             advance();
         },
 
-        /** 麥克風無法使用：停止（可以按「繼續」） */
-        micFailed(t: string | null) {
+        /** 麥克風無法使用：停止（可以按「繼續」）；權限被拒（denied）另外標示，繼續也沒用（PR #60 審查） */
+        micFailed(t: string | null, denied = false) {
             if (!isCurrent(t)) return;
-            finish('mic');
+            finish(denied ? 'micDenied' : 'mic');
+        },
+
+        /**
+         * 按「繼續」會再做幾句：沒有結果、或結果是「沒有聲音」，而且不在評分中（與 resume 規則相同；PR #60 審查）。
+         * 權限被拒時是 0（繼續也沒用）
+         */
+        resumableCount(): number {
+            if (active || !started || stopReason === 'micDenied') return 0;
+            let n = 0;
+            queue.forEach((it, i) => {
+                const r = results[it.key];
+                if ((!r || r.status === 'silent') && !pending.has(i)) n += 1;
+            });
+            return n;
         },
 
         /** 「立即下一句」（只在看結果或倒數時有效） */
@@ -345,3 +371,44 @@ export function createAutoReview(deps: AutoReviewDeps) {
 }
 
 export type AutoReview = ReturnType<typeof createAutoReview>;
+
+/**
+ * 題目產生請求的共用表（docs/plans/auto-review-fixes.md #14；PR #60 審查）：
+ * - 同一句進行中的請求共用，不重複呼叫 AI（跨場次，離開不清空）
+ * - 成功的結果保留 keepMs（等 Firestore 快照回來），失敗立即移除（下次重新產生）
+ * - 進行太久（staleMs）的請求視為卡住，下次重新產生
+ */
+export function createCueRequests<T>(
+    generate: (key: string) => Promise<T>,
+    opts: { keepMs?: number; staleMs?: number; now?: () => number } = {}
+) {
+    const keepMs = opts.keepMs ?? 60000;
+    const staleMs = opts.staleMs ?? AUTO_REVIEW_CUE_TIMEOUT_MS;
+    const now = opts.now ?? Date.now;
+    const map = new Map<string, { promise: Promise<T>; startedAt: number; doneAt: number | null }>();
+    const fresh = (e: { startedAt: number; doneAt: number | null }, t: number) =>
+        e.doneAt !== null ? t - e.doneAt < keepMs : t - e.startedAt < staleMs;
+    return {
+        request(key: string): Promise<T> {
+            const e = map.get(key);
+            const t = now();
+            if (e && fresh(e, t)) return e.promise;
+            const promise = generate(key);
+            const entry = { promise, startedAt: t, doneAt: null as number | null };
+            map.set(key, entry);
+            promise.then(
+                () => { entry.doneAt = now(); },
+                () => { if (map.get(key) === entry) map.delete(key); },
+            );
+            return promise;
+        },
+        /** 有還有效的請求（與 request 同一套有效期；過期的順手移除） */
+        has(key: string): boolean {
+            const e = map.get(key);
+            if (!e) return false;
+            if (fresh(e, now())) return true;
+            map.delete(key);
+            return false;
+        },
+    };
+}
