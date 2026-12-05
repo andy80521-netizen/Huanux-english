@@ -24,6 +24,7 @@ import { SILENT_AUDIO } from '../utils';
 import { SILENT_VOICED_MS } from '../utils/autoShadowing';
 import { AUTO_REVIEW_CUE_TIMEOUT_MS, AUTO_REVIEW_MAX_RECORD_MS, AUTO_REVIEW_SCORE_TIMEOUT_MS, AutoReviewPhase } from '../utils/autoReview';
 import { Square, SkipForward, Play } from 'lucide-react';
+import { isMicSignal, isSameCommittedMastery } from '../utils/autoReviewGuards';
 
 /** 自動模式：題目語音沒有正常結束時最多等多久就開始錄音（docs/plans/auto-review-fixes.md #12） */
 const AUTO_PROMPT_FALLBACK_MS = 15000;
@@ -212,6 +213,8 @@ export default function PatternPracticeSessionView({ pattern, sentenceIndex, gro
     const micLostCleanupRef = useRef<(() => void) | null>(null);
     /** 這次錄音的「麥克風中斷」處理（音量偵測發現 AudioContext 被系統暫停時呼叫；PR #60 審查） */
     const micLostRef = useRef<(() => void) | null>(null);
+    /** 這次錄音是不是自動練習 */
+    const recordingAutoRef = useRef(false);
     // 這次錄音「有聲音」累計的毫秒數（自動練習判斷沒有聲音）
     const voicedMsRef = useRef(0);
     const lastFrameAtRef = useRef(0);
@@ -601,7 +604,8 @@ export default function PatternPracticeSessionView({ pattern, sentenceIndex, gro
         
         const analyser = analyserRef.current;
         // 錄音中被 Siri、來電打斷：AudioContext 會變成 interrupted／suspended，Analyser 只剩舊資料 → 當成麥克風中斷（PR #60 審查）
-        if (analyser.context.state !== 'running') {
+        // 只限自動模式：手動模式收音確認逾時時本來就照常錄音（擁有者決定），AudioContext 可能還沒 running（PR #60 第 2 輪）
+        if (recordingAutoRef.current && analyser.context.state !== 'running') {
             micLostRef.current?.();
             return;
         }
@@ -696,7 +700,8 @@ export default function PatternPracticeSessionView({ pattern, sentenceIndex, gro
                                     if (idx < 0) return null;
                                     const s = sentences[idx];
                                     const prev = firstTry as NonNullable<typeof outcome> | null;
-                                    if (attempt > 0 && prev && (s.mastery || 0) === prev.newMastery && s.nextAvailableAt === prev.newNextAvailableAt && prev.newMastery !== prev.oldMastery) {
+                                    // 比對「實際寫進去的值」：沒有新的 nextAvailableAt 時，寫入保留的是舊值（PR #60 第 2 輪，🔴）
+                                    if (attempt > 0 && prev && isSameCommittedMastery(s, prev)) {
                                         outcome = prev;
                                         alreadyCommitted = true;
                                         return null;
@@ -858,6 +863,7 @@ export default function PatternPracticeSessionView({ pattern, sentenceIndex, gro
             lastSoundAtRef.current = 0;
             voicedMsRef.current = 0;
             lastFrameAtRef.current = 0;
+            recordingAutoRef.current = !!autoToken;
             analyserRef.current = h.analyser;
 
             mediaRecorder.ondataavailable = (e) => {
@@ -928,11 +934,17 @@ export default function PatternPracticeSessionView({ pattern, sentenceIndex, gro
             if (live === 'cancelled') return;
             // 自動練習：收音確認逾時＝麥克風沒有在收音 → 丟棄這段、停止（不會被誤判成「沒有聲音」；#1）
             // 但 AudioContext 在執行、時間有前進（例如藍牙耳機暖機較慢）就照常錄音，避免誤判（PR #60 審查）
+            // 只看「時間前進」會放過數位零（麥克風沒在收音）：再取樣 500ms，要真的收到訊號才照常錄音（PR #60 第 2 輪，Codex）
             if (live === 'timeout' && autoToken) {
+                const sample = micSampler(h);
                 const t0 = h.ctx.currentTime;
-                await new Promise((r) => setTimeout(r, 200));
-                if (mediaRecorderRef.current !== mediaRecorder || mediaRecorder.state !== 'recording') return;
-                if (!(micRunning() && h.ctx.currentTime > t0)) {
+                let gotSignal = false;
+                for (let i = 0; i < 10 && !gotSignal; i++) {
+                    await new Promise((r) => setTimeout(r, 50));
+                    if (mediaRecorderRef.current !== mediaRecorder || mediaRecorder.state !== 'recording') return;
+                    gotSignal = isMicSignal(sample().db);
+                }
+                if (!(micRunning() && h.ctx.currentTime > t0 && gotSignal)) {
                     onMicLost();
                     return;
                 }

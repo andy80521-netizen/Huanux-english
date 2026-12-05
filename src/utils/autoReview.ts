@@ -386,11 +386,13 @@ export function createCueRequests<T>(
     const staleMs = opts.staleMs ?? AUTO_REVIEW_CUE_TIMEOUT_MS;
     const now = opts.now ?? Date.now;
     const map = new Map<string, { promise: Promise<T>; startedAt: number; doneAt: number | null }>();
+    const fresh = (e: { startedAt: number; doneAt: number | null }, t: number) =>
+        e.doneAt !== null ? t - e.doneAt < keepMs : t - e.startedAt < staleMs;
     return {
         request(key: string): Promise<T> {
             const e = map.get(key);
             const t = now();
-            if (e && (e.doneAt !== null ? t - e.doneAt < keepMs : t - e.startedAt < staleMs)) return e.promise;
+            if (e && fresh(e, t)) return e.promise;
             const promise = generate(key);
             const entry = { promise, startedAt: t, doneAt: null as number | null };
             map.set(key, entry);
@@ -400,6 +402,13 @@ export function createCueRequests<T>(
             );
             return promise;
         },
-        has(key: string): boolean { return map.has(key); },
+        /** 有還有效的請求（與 request 同一套有效期；過期的順手移除） */
+        has(key: string): boolean {
+            const e = map.get(key);
+            if (!e) return false;
+            if (fresh(e, now())) return true;
+            map.delete(key);
+            return false;
+        },
     };
 }

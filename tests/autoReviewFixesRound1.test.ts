@@ -83,11 +83,13 @@ describe('題目請求共用表（#14 行為測試）', () => {
 describe('練習畫面補強', () => {
   const s = () => read('src/components/PatternPracticeSessionView.tsx');
   it('錄音中 AudioContext 被暫停 → 麥克風中斷；自動模式音軌 mute 也算', () => {
-    expect(s()).toMatch(/if \(analyser\.context\.state !== 'running'\) \{\s*micLostRef\.current\?\.\(\);/);
+    // 第 2 輪修正：只限自動模式（手動模式收音逾時本來就照常錄音）
+    expect(s()).toMatch(/if \(recordingAutoRef\.current && analyser\.context\.state !== 'running'\) \{\s*micLostRef\.current\?\.\(\);/);
     expect(s()).toMatch(/if \(autoToken\) micTrack\?\.addEventListener\('mute', onMicLost\)/);
   });
-  it('收音確認逾時但 AudioContext 在跑、時間有前進 → 照常錄音', () => {
-    expect(s()).toMatch(/if \(!\(micRunning\(\) && h\.ctx\.currentTime > t0\)\)/);
+  it('收音確認逾時但 AudioContext 在跑、時間有前進、而且真的收到訊號 → 照常錄音', () => {
+    // 第 2 輪修正（Codex）：只看時間前進會放過數位零，要再取樣確認收到訊號
+    expect(s()).toMatch(/if \(!\(micRunning\(\) && h\.ctx\.currentTime > t0 && gotSignal\)\)/);
   });
   it('權限被拒另外標示', () => {
     expect(s()).toMatch(/denied: err\?\.name === 'NotAllowedError'/);
