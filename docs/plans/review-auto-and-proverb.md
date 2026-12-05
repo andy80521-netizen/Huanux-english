@@ -166,3 +166,4 @@
   - 自查修正：題目自動產生原本只用 sentenceId 判斷（跨句型 p_0_0 會被略過）→ 改 patternId::sentenceId；開始時靜音解鎖的 pause 可能停掉第一題 → 等解鎖結束再播
   - 為了不改 PR #53 的驗收測試：預先產生語音改用 `prefetchSentenceSpeech`（只含對方的話與原句）；語音失敗時顯示對方的話改用 effect 設定 showEnText
 - 2026-11-29 ③ 實作 `26daf79`；審查第 1 輪 Codex 2 項（🔴 跨場次晚到評分、🟠 上一句產生中擋住新句）→ 修正 `1cb48bf`＋`tests/autoReviewRound1.test.ts`；第 2 輪 Codex、Gemini 無意見。三個 PR 全部完成；下一步：擁有者 iPhone 試用、Merge；更新 Project 規格補充
+- 2026-12-05 擁有者改規格：隨機模式維持卡 3 句連在一起（卡內打亂），取代「全部打散」（見 auto-review-fixes.md 決策紀錄）

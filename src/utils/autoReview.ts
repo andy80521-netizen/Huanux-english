@@ -44,7 +44,9 @@ export function shuffled<T>(list: T[], random: () => number = Math.random): T[] 
 
 /**
  * 建立這次的佇列（開始時固定成快照，之後資料更新不改變）。
- * 順序：維持複習卡在前、一般複習卡在後，卡片內依原本順序；隨機：全部打散（擁有者決定）。
+ * 順序：維持複習卡在前、一般複習卡在後，卡片內依原本順序。
+ * 隨機（擁有者 2026-12-05 改）：維持卡的 3 句連在一起（卡內也打亂），只打亂「維持卡」與「一般句」之間的順序；
+ * 原本全部打散，中途停止時維持卡幾乎一定作廢。
  */
 export function buildAutoReviewQueue(input: AutoReviewInput, order: AutoReviewOrder, random: () => number = Math.random): AutoReviewItem[] {
     const seen = new Set<string>();
@@ -57,7 +59,15 @@ export function buildAutoReviewQueue(input: AutoReviewInput, order: AutoReviewOr
     };
     for (const m of input.maintenance) for (const id of m.sentenceIds) add(m.patternId, id, m.patternId);
     for (const g of input.groups) for (const id of g.sentenceIds) add(g.patternId, id, null);
-    return order === 'random' ? shuffled(out, random) : out;
+    if (order !== 'random') return out;
+    // 單位：每張維持卡一個（卡內先打亂）、每個一般句一個；再打亂單位
+    const units: AutoReviewItem[][] = [];
+    for (const m of input.maintenance) {
+        const block = out.filter(it => it.maintenanceOf === m.patternId);
+        if (block.length > 0 && !units.some(u => u[0]?.maintenanceOf === m.patternId)) units.push(shuffled(block, random));
+    }
+    for (const it of out) if (it.maintenanceOf === null) units.push([it]);
+    return shuffled(units, random).flat();
 }
 
 export type AutoResultStatus = 'passed' | 'failed' | 'silent' | 'cueError' | 'scoreError' | 'missing';
