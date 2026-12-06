@@ -83,6 +83,7 @@ Claude 每完成一個功能就更新這份文件；開工前先讀。累積約 
   - 手動模式收音逾時照常錄音（擁有者決定），任何新的 AudioContext 檢查都要先想手動模式會不會被誤判
   - 「繼續」的入口數字要和 resume 的規則同一份（`resumableCount`），不要在畫面另外算
   - 程式審查子代理首次使用：第 1 輪 3 個找到 9 條 🟡＋1 🟠（與 Codex 重疊）；第 2 輪 1 個只看新修改找到 🔴，Codex 沒抓到
+- 影子跟讀熟練度（PR #62）：滿分常數 `MASTERY_MAX`（`materialProgress.ts`）是跟讀、教材進度、自動跟讀「已精熟略過」共用的；語言模型的 1000 是另一套寫死的值，不要混用。降低上限時，舊資料超過新上限不改寫（`nextShadowingMastery` 維持原值），畫面用 `displayShadowingMastery` 封頂
 - GitHub（2026-12-02 起）：公開 repo 預設封鎖 `pull_request_target`。防作弊檢查、規劃委員會靠 repo「Settings → Actions → Policies」的政策「允許 AI 工作流程」（只放行 `ai-guard.yml`、`ai-council.yml` 的 `pull_request_target`）。看到 Startup failure 先檢查這條政策
 ## 防作弊機制的已知限制（2026-10-25 多輪攻擊測試後）
 - 「把斷言改弱」「mock 掉被測程式」「程式偵測測試環境」只能列為 ⚠️ 注意事項，無法自動判定是否作弊，要靠審查者與完成報告說明
@@ -220,3 +221,4 @@ Claude 每完成一個功能就更新這份文件；開工前先讀。累積約 
 | 自動練習修正（PR #60，審查） | Gemini | 0 | 0 | 三輪無意見 |
 | 自動練習修正（PR #60，審查） | 程式審查子代理 | 14 | 0 | 第 1 輪 3 個（去重後 2 🟠、9 🟡）；第 2 輪 1 個抓到 🔴 存檔重試判斷錯值 |
 | 隨機維持卡連續（PR #61，審查） | Codex／Gemini | 0 | 0 | 無意見；擁有者同意修改 PR #56 的隨機驗收測試 |
+| 跟讀熟練度 500（PR #62，審查） | Codex／Gemini | — | — | 見 PR |

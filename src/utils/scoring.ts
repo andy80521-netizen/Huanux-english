@@ -415,8 +415,8 @@ export const calculateShadowingScores = (userText: string, targetText: string, u
     return { content, fluency: fluencyScore, total: combineTotal(content, fluencyScore), ...base };
 };
 
-export const SHADOWING_PASS_CONTENT = 70;
-export const SHADOWING_PASS_TOTAL = 70;
+/** 影子跟讀：總分「超過」這個值就通過、加熟練度（擁有者 2026-12-06；原本內容與總分都要 ≥ 70） */
+export const SHADOWING_PASS_ABOVE_TOTAL = 50;
 
 export const isShadowingPass = (scores: { content: number; total: number }) =>
-    scores.content >= SHADOWING_PASS_CONTENT && scores.total >= SHADOWING_PASS_TOTAL;
+    scores.total > SHADOWING_PASS_ABOVE_TOTAL;
