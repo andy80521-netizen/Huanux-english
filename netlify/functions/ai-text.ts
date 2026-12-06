@@ -10,6 +10,7 @@ import { transcriptFromGeminiResponse } from '../shared/transcribe';
 import { PATTERN_CATEGORIES, isAcceptablePatternText, normalizeExtractedPatterns } from '../shared/extractNormalize';
 import { enforceCategoryRelations } from '../shared/patternRelation';
 import { normalizeCollocationText, normalizeCollocationResult, buildCollocationCheckAddon } from '../shared/collocationCheck';
+import { normalizeLearnerLevel } from '../shared/learnerLevel';
 import {
     buildCheckSentencePrompt,
     buildPracticeCuePrompt,
@@ -23,7 +24,8 @@ import {
     buildReviewExtractionPrompt,
     normalizePrimaryCategories,
     TRANSCRIBE_PROMPT,
-    cleanAndParseJSON
+    cleanAndParseJSON,
+    buildLevelCheckAddon
 } from '../shared/prompts';
 
 const json = (status: number, body: Record<string, any>) =>
@@ -66,6 +68,8 @@ export default async (req: Request) => {
     }
 
     const { task, payload } = body || {};
+    // 英文程度（docs/plans/learner-level.md）：與 task、payload 同層；不認得 → B1。提示詞只用對照表文字
+    const level = normalizeLearnerLevel(body?.learnerLevel);
     const ALLOWED_TASKS = [
         'checkSentence',
         'practiceCue',
@@ -104,7 +108,8 @@ export default async (req: Request) => {
             // 語組選填（②）：語組本身不單獨造句，所以語組句型不帶語組
             const collocationText = category === 'collocation' ? undefined : normalizeCollocationText(payload.collocationText);
             const prompt = buildCheckSentencePrompt(payload.patternText, payload.userSentence, category)
-                + (collocationText ? buildCollocationCheckAddon(collocationText) : '');
+                + (collocationText ? buildCollocationCheckAddon(collocationText) : '')
+                + buildLevelCheckAddon(level);
             const config = { temperature: 0.2 };
             const text = await callQualityText(task, prompt, config.temperature);
             if (!text) {
@@ -174,7 +179,7 @@ export default async (req: Request) => {
             ) {
                 return json(400, { error: '輸入格式不正確' });
             }
-            const prompt = buildRegenerateSeedsPrompt(pattern, avoidSentences);
+            const prompt = buildRegenerateSeedsPrompt(pattern, avoidSentences, level);
             const config = { temperature: 0.8 };
             const text = await callQualityText(task, prompt, config.temperature);
             if (!text) {
@@ -217,7 +222,7 @@ export default async (req: Request) => {
             ) {
                 return json(400, { error: '輸入格式不正確' });
             }
-            const prompt = buildExtractFromSentencePrompt(payload.sentenceText, payload.sentenceTranslation, payload.existingPatterns || []);
+            const prompt = buildExtractFromSentencePrompt(payload.sentenceText, payload.sentenceTranslation, payload.existingPatterns || [], level);
             const config = { temperature: 0.2 };
             const { text, model: extractModel, groqFailed: extractGroqFailed, ms: extractMs } = await callQualityTextMeta(task, prompt, config.temperature, 'medium', { groqTimeoutMs: EXTRACT_GROQ_TIMEOUT_MS });
             if (!text) {
@@ -225,7 +230,7 @@ export default async (req: Request) => {
             }
             try {
                 const patterns = normalizeExtractedPatterns(cleanAndParseJSON(text), 3);
-                result = { patterns, meta: { model: extractModel, groqFailed: extractGroqFailed, ms: extractMs } };
+                result = { patterns, meta: { model: extractModel, groqFailed: extractGroqFailed, ms: extractMs, level } };
             } catch (e: any) {
                 throw new Error('解析語言模型句型失敗：' + e.message);
             }
@@ -238,7 +243,7 @@ export default async (req: Request) => {
             ) {
                 return json(400, { error: '輸入格式不正確' });
             }
-            const prompt = buildExtractFromTextPrompt(payload.sourceText);
+            const prompt = buildExtractFromTextPrompt(payload.sourceText, level);
             const config = { temperature: 0.2 };
             const startedAt = Date.now();
             let usedModel = '';
@@ -252,7 +257,7 @@ export default async (req: Request) => {
             }
             try {
                 const patterns = normalizeExtractedPatterns(cleanAndParseJSON(text), 12);
-                result = { patterns, meta: { model: usedModel, groqFailed: false, ms: Date.now() - startedAt } };
+                result = { patterns, meta: { model: usedModel, groqFailed: false, ms: Date.now() - startedAt, level } };
             } catch (e: any) {
                 throw new Error('解析語言模型句型失敗：' + e.message);
             }
@@ -359,7 +364,7 @@ export default async (req: Request) => {
             }
             const prompt = buildReviewExtractionPrompt(
                 sentenceText,
-                candidates.map((c: any, i: number) => ({ index: i, category: c.category, text: c.text, meaningZh: c.meaningZh, learningPoint: c.learningPoint }))
+                candidates.map((c: any, i: number) => ({ index: i, category: c.category, text: c.text, meaningZh: c.meaningZh, learningPoint: c.learningPoint })), level
             );
             const config = { temperature: 0.1 };
             const { text, model: reviewModel, groqFailed: reviewGroqFailed, ms: reviewMs } = await callQualityTextMeta(task, prompt, config.temperature, 'low', { groqTimeoutMs: EXTRACT_GROQ_TIMEOUT_MS });
@@ -382,7 +387,7 @@ export default async (req: Request) => {
                 }
                 return { index: i, action: 'keep' };
             });
-            result = { results, meta: { model: reviewModel, groqFailed: reviewGroqFailed, ms: reviewMs } };
+            result = { results, meta: { model: reviewModel, groqFailed: reviewGroqFailed, ms: reviewMs, level } };
         } else if (task === 'reviewRetell') {
             const segmentText = payload?.segmentText;
             const transcript = payload?.transcript;

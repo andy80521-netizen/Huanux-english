@@ -4,6 +4,7 @@ import { saveButtonLabel } from '../utils/saveProgressLabel';
 import { FileText, Headphones, AlertCircle, Loader2, Upload, CheckCircle, Volume2, Sparkles, FolderOpen, Check } from 'lucide-react';
 import { splitTextToSentences, generateSpeechForSentences, extractPatternsFromText } from '../services/gemini';
 import { formatExtractTiming } from '../utils/extractTiming';
+import { learnerLevelLabel } from '../utils/learnerLevel';
 import { extractTextFromPdf } from '../utils/pdfExtract';
 import { auth, db, storage, appId } from '../firebase';
 import { onAuthStateChanged } from 'firebase/auth';
@@ -210,8 +211,8 @@ export default function MaterialImportMode({ resumeReviewId = null, onResumeHand
 
         try {
             const fullText = results.map(r => r.text).join(' ');
-            const { patterns, timing } = await extractPatternsFromText(fullText);
-            const note = formatExtractTiming(timing);
+            const { patterns, timing, level } = await extractPatternsFromText(fullText);
+            const note = `${formatExtractTiming(timing)}　程度：${learnerLevelLabel(level)}`;
             
             const sourceLabel = fullText.length > 20 ? fullText.substring(0, 20) + '...' : fullText;
 
