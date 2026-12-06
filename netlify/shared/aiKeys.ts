@@ -86,6 +86,8 @@ const QUALITY_GEMINI_MODELS = { free: ['gemini-3.6-flash', 'gemma-4-31b-it'], pa
 const GROQ_MODEL = 'openai/gpt-oss-120b';
 const GROQ_MAX_PROMPT_CHARS = 6000;   // Groq 免費方案每分鐘 8K token，太長的提示詞直接跳過 Groq
 const GROQ_TIMEOUT_MS = 20000;
+/** 萃取、審核時 Groq 最多等多久就改用 Gemini（擁有者 2026-12-06：原本 20 秒，等太久） */
+export const EXTRACT_GROQ_TIMEOUT_MS = 10000;
 
 async function callGroq(
   prompt: string,
@@ -137,21 +139,39 @@ async function callGroqDetailed(
 
 // reasoningEffort：Groq 的思考強度；萃取用 medium（需要判斷學習價值），其他維持 low 以節省每日 token
 export async function callQualityText(label: string, prompt: string, temperature: number, reasoningEffort: 'low' | 'medium' | 'high' = 'low'): Promise<string> {
+  return (await callQualityTextMeta(label, prompt, temperature, reasoningEffort)).text;
+}
+
+/**
+ * 同 callQualityText，另外回傳實際用的模型、Groq 是否失敗、耗時（萃取畫面顯示花費；擁有者 2026-12-06）。
+ * groqTimeoutMs：Groq 最多等多久（預設 20 秒；萃取用 EXTRACT_GROQ_TIMEOUT_MS）
+ */
+export async function callQualityTextMeta(
+  label: string,
+  prompt: string,
+  temperature: number,
+  reasoningEffort: 'low' | 'medium' | 'high' = 'low',
+  opts: { groqTimeoutMs?: number } = {}
+): Promise<{ text: string; model: string; groqFailed: boolean; ms: number }> {
+  const startedAt = Date.now();
+  let groqFailed = false;
   if (process.env.GROQ_API_KEY && prompt.length <= GROQ_MAX_PROMPT_CHARS) {
     const startTime = Date.now();
     try {
-      const text = await callGroq(prompt, temperature, reasoningEffort);
+      const text = await callGroq(prompt, temperature, reasoningEffort, { timeoutMs: opts.groqTimeoutMs ?? GROQ_TIMEOUT_MS });
       console.log(`[ai-text] ${label} 成功：Groq ${GROQ_MODEL} ${Date.now() - startTime}ms`);
-      return text;
+      return { text, model: 'groq', groqFailed: false, ms: Date.now() - startedAt };
     } catch (err: any) {
-      console.warn(`[ai-text] ${label} Groq 失敗，改用 Gemini`, String(err?.message || err).slice(0, 300));
+      groqFailed = true;
+      console.warn(`[ai-text] ${label} Groq 失敗（${Date.now() - startTime}ms），改用 Gemini`, String(err?.message || err).slice(0, 300));
     }
   }
-  const response = await callGeminiFreeThenPaid(label, (ai, model) =>
-    ai.models.generateContent({ model, contents: prompt, config: { temperature } }),
-    QUALITY_GEMINI_MODELS
-  );
-  return response.text || '';
+  let usedModel = '';
+  const response = await callGeminiFreeThenPaid(label, (ai, model) => {
+    usedModel = model;
+    return ai.models.generateContent({ model, contents: prompt, config: { temperature } });
+  }, QUALITY_GEMINI_MODELS);
+  return { text: response.text || '', model: usedModel, groqFailed, ms: Date.now() - startedAt };
 }
 
 /** callQualityTextTimed 的 Gemini 呼叫（測試可替換）：在 deadlineAt 前回傳文字與模型名 */

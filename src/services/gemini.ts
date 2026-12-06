@@ -1,4 +1,5 @@
 import { storage, appId, auth } from '../firebase';
+import { ExtractStepTiming } from '../utils/extractTiming';
 import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import { LanguagePattern } from '../types';
@@ -310,6 +311,14 @@ export async function transcribeRecordingDetailed(audioFile: File, opts?: { refe
 }
 
 
+type ExtractMeta = { model?: string; groqFailed?: boolean; ms?: number };
+const stepTiming = (step: string, startedAt: number, meta?: ExtractMeta): ExtractStepTiming => ({
+    step,
+    ms: Math.round(performance.now() - startedAt),
+    model: typeof meta?.model === 'string' ? meta.model : '',
+    groqFailed: meta?.groqFailed === true,
+});
+
 export interface ExtractReviewSummary {
     dropped: number;
     fixed: number;
@@ -320,19 +329,23 @@ export async function extractPatternsFromSentence(
     sentenceText: string,
     sentenceTranslation: string,
     existingPatterns: string[] = []   // 這句之前已萃取出的句型（重新萃取時避免重複）
-  ): Promise<{ patterns: Omit<LanguagePattern, 'id' | 'sourceMaterialId' | 'sourceLabel' | 'exampleSentences' | 'unlockedGroups'>[]; review: ExtractReviewSummary }> {
-    const data = await callAiText<{ patterns: any[] }>('extractFromSentence', {
+  ): Promise<{ patterns: Omit<LanguagePattern, 'id' | 'sourceMaterialId' | 'sourceLabel' | 'exampleSentences' | 'unlockedGroups'>[]; review: ExtractReviewSummary; timing: ExtractStepTiming[] }> {
+    const timing: ExtractStepTiming[] = [];
+    const extractStartedAt = performance.now();
+    const data = await callAiText<{ patterns: any[]; meta?: ExtractMeta }>('extractFromSentence', {
         sentenceText,
         sentenceTranslation: (sentenceTranslation || '').slice(0, 1000),
         ...(existingPatterns.length > 0 ? { existingPatterns: existingPatterns.map(t => t.slice(0, 300)).slice(0, 20) } : {})
     });
+    timing.push(stepTiming('萃取', extractStartedAt, data.meta));
     const patterns = data.patterns || [];
     const review: ExtractReviewSummary = { dropped: 0, fixed: 0, reviewed: false };
-    if (patterns.length === 0) return { patterns, review };
+    if (patterns.length === 0) return { patterns, review, timing };
+    const reviewStartedAt = performance.now();
 
     // 第二步：逐項審核（保留／修正／刪除）；審核失敗時直接沿用第一步的結果
     try {
-        const r = await callAiText<{ results: { index: number; action: 'keep' | 'fix' | 'drop'; text?: string }[] }>('reviewExtraction', {
+        const r = await callAiText<{ results: { index: number; action: 'keep' | 'fix' | 'drop'; text?: string }[]; meta?: ExtractMeta }>('reviewExtraction', {
             sentenceText: sentenceText.slice(0, 1000),
             candidates: patterns.map(p => ({
                 category: p.category,
@@ -348,10 +361,12 @@ export async function extractPatternsFromSentence(
             return [p];
         });
         review.reviewed = true;
-        return { patterns: reviewed, review };
+        timing.push(stepTiming('審核', reviewStartedAt, r.meta));
+        return { patterns: reviewed, review, timing };
     } catch (err) {
         console.warn('[萃取] 審核失敗，沿用萃取結果:', err);
-        return { patterns, review };
+        timing.push({ step: '審核（失敗）', ms: Math.round(performance.now() - reviewStartedAt), model: '' });
+        return { patterns, review, timing };
     }
 }
 
@@ -438,12 +453,13 @@ export async function generatePracticeImage(
 
 export async function extractPatternsFromText(
     sourceText: string
-  ): Promise<Omit<LanguagePattern, 'id' | 'sourceMaterialId' | 'sourceLabel' | 'exampleSentences' | 'unlockedGroups'>[]> {
+  ): Promise<{ patterns: Omit<LanguagePattern, 'id' | 'sourceMaterialId' | 'sourceLabel' | 'exampleSentences' | 'unlockedGroups'>[]; timing: ExtractStepTiming[] }> {
     if (sourceText.length > 30000) {
         throw new Error('文字太長（超過 30000 字），請分段匯入');
     }
-    const data = await callAiText<{ patterns: any[] }>('extractFromText', { sourceText });
-    return data.patterns;
+    const startedAt = performance.now();
+    const data = await callAiText<{ patterns: any[]; meta?: ExtractMeta }>('extractFromText', { sourceText });
+    return { patterns: data.patterns, timing: [stepTiming('萃取', startedAt, data.meta)] };
 }
 
 
