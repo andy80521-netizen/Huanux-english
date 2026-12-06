@@ -1,6 +1,6 @@
 import { ThinkingLevel } from '@google/genai';
 import { verifyRealUser } from '../shared/auth';
-import { callGeminiFreeThenPaid, callQualityText, callQualityTextTimed, TRANSCRIBE_GEMINI_MODELS } from '../shared/aiKeys';
+import { callGeminiFreeThenPaid, callQualityText, callQualityTextMeta, callQualityTextTimed, EXTRACT_GROQ_TIMEOUT_MS, TRANSCRIBE_GEMINI_MODELS } from '../shared/aiKeys';
 import {
     ANALYSIS_VERSION, ANALYSIS_DEADLINE_MS, ANALYSIS_GROQ_TIMEOUT_MS, ANALYSIS_MAX_TOKENS,
     buildAnalyzeSentencePrompt, normalizeSentenceAnalysis, validAnalyzePayload
@@ -219,13 +219,13 @@ export default async (req: Request) => {
             }
             const prompt = buildExtractFromSentencePrompt(payload.sentenceText, payload.sentenceTranslation, payload.existingPatterns || []);
             const config = { temperature: 0.2 };
-            const text = await callQualityText(task, prompt, config.temperature, 'medium');
+            const { text, model: extractModel, groqFailed: extractGroqFailed, ms: extractMs } = await callQualityTextMeta(task, prompt, config.temperature, 'medium', { groqTimeoutMs: EXTRACT_GROQ_TIMEOUT_MS });
             if (!text) {
                 throw new Error('無法從 Gemini 取得內容');
             }
             try {
                 const patterns = normalizeExtractedPatterns(cleanAndParseJSON(text), 3);
-                result = { patterns };
+                result = { patterns, meta: { model: extractModel, groqFailed: extractGroqFailed, ms: extractMs } };
             } catch (e: any) {
                 throw new Error('解析語言模型句型失敗：' + e.message);
             }
@@ -240,16 +240,19 @@ export default async (req: Request) => {
             }
             const prompt = buildExtractFromTextPrompt(payload.sourceText);
             const config = { temperature: 0.2 };
-            const response = await callGeminiFreeThenPaid(task, (ai, model) =>
-                ai.models.generateContent({ model, contents: prompt, config })
-            );
+            const startedAt = Date.now();
+            let usedModel = '';
+            const response = await callGeminiFreeThenPaid(task, (ai, model) => {
+                usedModel = model;
+                return ai.models.generateContent({ model, contents: prompt, config });
+            });
             const text = response.text;
             if (!text) {
                 throw new Error('無法從 Gemini 取得內容');
             }
             try {
                 const patterns = normalizeExtractedPatterns(cleanAndParseJSON(text), 12);
-                result = { patterns };
+                result = { patterns, meta: { model: usedModel, groqFailed: false, ms: Date.now() - startedAt } };
             } catch (e: any) {
                 throw new Error('解析語言模型句型失敗：' + e.message);
             }
@@ -359,7 +362,7 @@ export default async (req: Request) => {
                 candidates.map((c: any, i: number) => ({ index: i, category: c.category, text: c.text, meaningZh: c.meaningZh, learningPoint: c.learningPoint }))
             );
             const config = { temperature: 0.1 };
-            const text = await callQualityText(task, prompt, config.temperature);
+            const { text, model: reviewModel, groqFailed: reviewGroqFailed, ms: reviewMs } = await callQualityTextMeta(task, prompt, config.temperature, 'low', { groqTimeoutMs: EXTRACT_GROQ_TIMEOUT_MS });
             if (!text) {
                 throw new Error('無法從 Gemini 取得內容');
             }
@@ -379,7 +382,7 @@ export default async (req: Request) => {
                 }
                 return { index: i, action: 'keep' };
             });
-            result = { results };
+            result = { results, meta: { model: reviewModel, groqFailed: reviewGroqFailed, ms: reviewMs } };
         } else if (task === 'reviewRetell') {
             const segmentText = payload?.segmentText;
             const transcript = payload?.transcript;

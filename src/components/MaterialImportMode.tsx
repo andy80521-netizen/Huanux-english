@@ -3,6 +3,7 @@ import { startBackgroundSave, reopenReview } from '../services/backgroundSave';
 import { saveButtonLabel } from '../utils/saveProgressLabel';
 import { FileText, Headphones, AlertCircle, Loader2, Upload, CheckCircle, Volume2, Sparkles, FolderOpen, Check } from 'lucide-react';
 import { splitTextToSentences, generateSpeechForSentences, extractPatternsFromText } from '../services/gemini';
+import { formatExtractTiming } from '../utils/extractTiming';
 import { extractTextFromPdf } from '../utils/pdfExtract';
 import { auth, db, storage, appId } from '../firebase';
 import { onAuthStateChanged } from 'firebase/auth';
@@ -60,7 +61,7 @@ export default function MaterialImportMode({ resumeReviewId = null, onResumeHand
     const [isExtracting, setIsExtracting] = useState(false);
     const [extractSuccessMsg, setExtractSuccessMsg] = useState<string | null>(null);
     // 整篇萃取結果預覽：使用者勾選後才存入句型庫
-    const [textExtractPreview, setTextExtractPreview] = useState<{ patterns: any[]; sourceLabel: string } | null>(null);
+    const [textExtractPreview, setTextExtractPreview] = useState<{ patterns: any[]; sourceLabel: string; note?: string } | null>(null);
     const [savingTextPreview, setSavingTextPreview] = useState(false);
     const [courses, setCourses] = useState<string[]>([]);
     const [vocabData, setVocabData] = useState<VocabItem[]>([]);
@@ -209,15 +210,16 @@ export default function MaterialImportMode({ resumeReviewId = null, onResumeHand
 
         try {
             const fullText = results.map(r => r.text).join(' ');
-            const patterns = await extractPatternsFromText(fullText);
+            const { patterns, timing } = await extractPatternsFromText(fullText);
+            const note = formatExtractTiming(timing);
             
             const sourceLabel = fullText.length > 20 ? fullText.substring(0, 20) + '...' : fullText;
 
             if (!patterns || patterns.length === 0) {
-                setExtractSuccessMsg('這次沒有找到值得萃取的句型');
+                setExtractSuccessMsg(`這次沒有找到值得萃取的句型　${note}`);
                 return;
             }
-            setTextExtractPreview({ patterns, sourceLabel });
+            setTextExtractPreview({ patterns, sourceLabel, note });
         } catch (e: any) {
             setError(e.message || '萃取失敗');
         } finally {
@@ -1057,6 +1059,7 @@ export default function MaterialImportMode({ resumeReviewId = null, onResumeHand
             {textExtractPreview && (
                 <ExtractPreviewDialog
                     candidates={textExtractPreview.patterns}
+                    note={textExtractPreview.note}
                     saving={savingTextPreview}
                     onConfirm={handleConfirmTextPreview}
                     onCancel={() => { setTextExtractPreview(null); setExtractSuccessMsg('沒有加入任何句型'); }}

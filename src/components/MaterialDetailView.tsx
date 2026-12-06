@@ -9,6 +9,7 @@ import { auth, db, appId } from '../firebase';
 import { doc, onSnapshot, collection, setDoc, updateDoc, getDoc } from 'firebase/firestore';
 import ShadowingPracticeView from './ShadowingPracticeView';
 import { extractPatternsFromSentence } from '../services/gemini';
+import { formatExtractTiming } from '../utils/extractTiming';
 import { savePatternsWithDedup, formatSaveResult, listPatternsFromSentence } from '../services/patternSave';
 import { startCoverGeneration, buildCoverExcerpt } from '../services/cover';
 import ConfirmDialog from './ConfirmDialog';
@@ -322,15 +323,15 @@ export default function MaterialDetailView({ materialId, onBack }: { materialId:
             const existingFromSentence = sentence.extracted
                 ? await listPatternsFromSentence(material.id, { id: sentence.id, text: sentence.text }).catch(() => [])
                 : [];
-            const { patterns, review } = await extractPatternsFromSentence(
+            const { patterns, review, timing } = await extractPatternsFromSentence(
                 sentence.text,
                 sentence.translation || '',
                 existingFromSentence.map(p => p.text).filter(Boolean)
             );
 
-            const reviewNote = review.reviewed && (review.dropped > 0 || review.fixed > 0)
+            const reviewNote = (review.reviewed && (review.dropped > 0 || review.fixed > 0)
                 ? `（審核刪除 ${review.dropped} 個、修正 ${review.fixed} 個）`
-                : '';
+                : '') + `　${formatExtractTiming(timing)}`;
 
             if (patterns.length === 0) {
                 await markExtracted(index);
