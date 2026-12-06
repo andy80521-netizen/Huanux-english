@@ -134,10 +134,12 @@ describe('門檻（v3.11）', () => {
   it('複習：不相干句子總分遠低於 70', () => {
     expect(calculateFinalScores('The weather in Sydney is really nice this time of year.', T, 4).total).toBeLessThan(50);
   });
-  it('跟讀：內容與總分都需 ≥ 70', () => {
+  // 擁有者 2026-12-06 改規則（並同意修改本測試）：只看總分 > 50（原本內容與總分都需 ≥ 70）
+  it('跟讀：總分 > 50 才通過，不看內容分數', () => {
     expect(isShadowingPass({ content: 70, total: 70 })).toBe(true);
-    expect(isShadowingPass({ content: 69, total: 90 })).toBe(false);
-    expect(isShadowingPass({ content: 90, total: 69 })).toBe(false);
+    expect(isShadowingPass({ content: 20, total: 51 })).toBe(true);
+    expect(isShadowingPass({ content: 90, total: 50 })).toBe(false);
+    expect(isShadowingPass({ content: 90, total: 50.5 })).toBe(true);
   });
   it('跟讀：不相干的句子不會過關', () => {
     const r = calculateShadowingScores('The weather in Sydney is really nice this time of year.', T, 3, 3);

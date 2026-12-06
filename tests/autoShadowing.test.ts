@@ -38,7 +38,8 @@ afterEach(() => { vi.useRealTimers(); });
 describe('選句：略過已刪除與已精熟（擁有者決定）', () => {
   it('firstAutoIndex 包含自己、nextAutoIndex 從下一句起；都沒有回傳 -1', async () => {
     const { firstAutoIndex, nextAutoIndex } = await load();
-    const s = list(1000, 'del', 500, 1000, 0);
+    // 擁有者 2026-12-06：精熟改為 ≥ 500（並同意修改本測試；原本這句是 500，現在 500 已算精熟，改用 300）
+    const s = list(1000, 'del', 300, 1000, 0);
     expect(firstAutoIndex(s, 0)).toBe(2);
     expect(firstAutoIndex(s, 2)).toBe(2);
     expect(nextAutoIndex(s, 2)).toBe(4);

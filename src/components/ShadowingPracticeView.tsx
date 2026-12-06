@@ -5,7 +5,7 @@ import { transcribeRecordingDetailed } from '../services/gemini';
 import { transcriberLabel } from '../utils/transcriber';
 import { playAfterRecordingStarts } from '../utils/recordingTiming';
 import { useMicSession, waitForMicLive, micSampler, logMicLive, MicReleasedError, KEEP_MIC_OPEN } from '../utils/micSession';
-import { calculateShadowingScores, isShadowingPass, PracticeScores, SHADOWING_PASS_CONTENT, SHADOWING_PASS_TOTAL } from '../utils/scoring';
+import { calculateShadowingScores, isShadowingPass, PracticeScores, SHADOWING_PASS_ABOVE_TOTAL } from '../utils/scoring';
 import WordDiffView from './WordDiffView';
 import SentenceAnalysisPanel from './SentenceAnalysisPanel';
 import { getSupportedMimeType } from '../utils/mediaRecorder';
@@ -13,7 +13,7 @@ import { auth, db, appId } from '../firebase';
 import { doc, runTransaction } from 'firebase/firestore';
 import { SILENT_AUDIO } from '../utils';
 import { recordActiveSighting } from '../services/sightings';
-import { nextShadowingMastery } from '../utils/shadowingMastery';
+import { nextShadowingMastery, displayShadowingMastery } from '../utils/shadowingMastery';
 import { MASTERY_MAX } from '../utils/materialProgress';
 import { countUpValue } from '../utils/countUp';
 import Button from './ui/Button';
@@ -994,7 +994,7 @@ export default function ShadowingPracticeView({ material, sentenceIndex, onBack,
                 throw new Error("無法取得使用者資訊，請重新登入。");
             }
             
-            // 【v3.11】內容 ≥ 70 且總分 ≥ 70 才累加熟練度（計算集中在 nextShadowingMastery，寫入與畫面共用同一份結果）
+            // 【2026-12-06】總分 > 50 就累加熟練度（上限 500）（計算集中在 nextShadowingMastery，寫入與畫面共用同一份結果）
             const passed = isShadowingPass(scores);
             const before = sentence.mastery;
             const { mastery: newMastery, gain } = nextShadowingMastery(before, scores);
@@ -1240,7 +1240,7 @@ export default function ShadowingPracticeView({ material, sentenceIndex, onBack,
                                     <div className="flex items-baseline justify-between">
                                         <span className="text-[13px] text-muted">熟練度</span>
                                         <span className="font-reading text-[17px] tabular-nums text-ink">
-                                            {mastery}<span className="text-sm text-muted"> / {MASTERY_MAX}</span>
+                                            {displayShadowingMastery(mastery)}<span className="text-sm text-muted"> / {MASTERY_MAX}</span>
                                         </span>
                                     </div>
                                     <ProgressBar value={Math.min(mastery, MASTERY_MAX)} max={MASTERY_MAX} label="熟練度" tone={mastery >= MASTERY_MAX ? 'gold' : 'accent'} />
@@ -1345,9 +1345,7 @@ export default function ShadowingPracticeView({ material, sentenceIndex, onBack,
 
                             {!passed && (
                                 <p className="text-sm font-medium text-warn">
-                                    {scoreResult.content < SHADOWING_PASS_CONTENT
-                                        ? `內容未達 ${SHADOWING_PASS_CONTENT} 分（錯 ${scoreResult.errors} 個字），熟練度未增加`
-                                        : `總分未達 ${SHADOWING_PASS_TOTAL} 分，熟練度未增加`}
+                                    {`總分要超過 ${SHADOWING_PASS_ABOVE_TOTAL} 分才會增加熟練度`}
                                 </p>
                             )}
 
@@ -1361,7 +1359,7 @@ export default function ShadowingPracticeView({ material, sentenceIndex, onBack,
                                                     +{masteryResult.gain}
                                                 </span>
                                             )}
-                                            <span className="font-reading text-[17px] tabular-nums text-ink">{showGain ? masteryResult.after : masteryResult.before}</span>
+                                            <span className="font-reading text-[17px] tabular-nums text-ink">{displayShadowingMastery(showGain ? masteryResult.after : masteryResult.before)}</span>
                                             <span className="text-muted"> / {MASTERY_MAX}</span>
                                         </span>
                                     </div>
