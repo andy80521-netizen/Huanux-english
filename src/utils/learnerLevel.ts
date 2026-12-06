@@ -43,8 +43,8 @@ export function learnerLevelLabel(level: LearnerLevel): string {
 export function learnerLevelDescription(level: LearnerLevel): string {
     switch (level) {
         case 'any': return '不限程度：基礎用法也會萃取；示範例句用自然的日常英文。';
-        case 'B1': return 'B1 中級：最基本的日常用語不萃取；示範例句與改法用字以 B1 為主。';
-        case 'B2': return 'B2 中高級：日常基礎搭配不萃取；示範例句與改法用字以 B2 為主。';
-        case 'C1': return 'C1 高級：常見片語動詞與搭配不萃取，只留較少見或正式的用法；用字以 C1 為主。';
+        case 'B1': return 'B1 中級：最基本的日常用語不萃取；示範例句與造句建議用字以 B1 為主。';
+        case 'B2': return 'B2 中高級：日常基礎搭配不萃取；示範例句與造句建議用字以 B2 為主。';
+        case 'C1': return 'C1 高級：常見片語動詞與搭配不萃取，只留較少見或正式的用法；示範例句與造句建議用字以 C1 為主。';
     }
 }

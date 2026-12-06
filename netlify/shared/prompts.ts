@@ -184,7 +184,7 @@ const EXTRACTION_LEVEL_BLOCK: Record<LearnerLevel, string> = {
     B2: `${LEARNER_PROFILES.B2}
 - B2 學習者已經會的基礎用法不要萃取`,
     C1: `${LEARNER_PROFILES.C1}
-- C1 學習者已經熟悉的常見片語動詞與搭配不要萃取；下方「什麼值得萃取」的例子只說明類型，日常常見的片語動詞與搭配（例如 run out of）對 C1 已熟，不要萃取；只萃取較少見、語域正式或語氣細膩的用法`,
+- C1 學習者已經熟悉的常見片語動詞與搭配不要萃取；下方「什麼值得萃取」的例子只說明類型，日常常見的片語動詞與搭配（例如 run out of、make a mistake）對 C1 已熟，不要萃取；只萃取較少見、語域正式或語氣細膩的用法`,
 };
 
 // 審核第 0 項（題號固定，諺語段落指向第 1、2、5、6、3 項）
@@ -209,8 +209,8 @@ export function buildLevelCheckAddon(level: LearnerLevel): string {
     return `
 
 另外，使用者的英文程度約 ${level} 程度：
-- 只有在句子已經需要修改時（不自然、文法或拼字有錯），替換的用字以 ${level} 程度為主
-- 不可因為程度提出修改：句子自然、正確就不要提供 suggestedRevision，也不要建議換成更難或更簡單的字
+- 提供 suggestedRevision 時，替換的用字以 ${level} 程度為主
+- 不可因為程度提出修改：不要只為了配合程度把字換成更難或更簡單的字；上面四點照常檢查，真的有問題才提出
 - 目標句型、語組、諺語一律保留
 - 程度不影響 natural、grammar、spelling 的判斷`;
 }
