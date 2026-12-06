@@ -1,3 +1,4 @@
+import type { LearnerLevel } from './learnerLevel';
 /** 諺語造句的額外規則（docs/plans/review-auto-and-proverb.md ①）；其他類別不加，提示詞與原本相同 */
 const PROVERB_CHECK_RULES = `
 - 目標是一句英文諺語：使用者可以整句引用（例如 As they say, ...），也可以用母語者常見變體（例如 gets／catches），或只引用前半句讓聽者自己意會；不要因為沒有逐字照抄整句就判錯
@@ -92,7 +93,8 @@ export function buildPracticeCueCheckPrompt(cue: { situationZh: string; partnerL
 
 export function buildRegenerateSeedsPrompt(
     pattern: { text: string; meaningZh: string; usageContext: string; category: string },
-    avoidSentences: string[]
+    avoidSentences: string[],
+    level: LearnerLevel = 'B2'   // 沒帶＝B2（修改前的提示詞）；實際送出由 ai-text 傳入
 ): string {
     const avoidListText = avoidSentences.length > 0
         ? avoidSentences.map(s => `- ${s}`).join('\n')
@@ -102,14 +104,14 @@ export function buildRegenerateSeedsPrompt(
     const usageRule = isProverb
         ? '- 這是一句英文諺語：每句都要引用或套用這句諺語（可以整句引用，例如 As they say, ...，也可以用母語者常見變體），不要改成別的說法'
         : '- 每句都必須明確使用這個句型；方括號 [ ] 是可替換的部分，請代入不同內容';
+    // 「不限」不描述程度：整行省略，不留空標題
+    const profileBlock = level === 'any' ? '' : `使用者程度：${learnerProfile(level)}\n\n`;
     return `依下列句型產生 5 個全新的示範例句，並附上自然的中文翻譯。
 
-使用者程度：${LEARNER_PROFILE}
-
-規則：
+${profileBlock}規則：
 ${usageRule}
 - 5 句要用 5 種不同情境（例如日常生活、職場、新聞時事、澳洲生活、人際對話），讓使用者看出這個句型能用在哪裡
-- 自然道地、母語者真的會這樣說；用字符合 B2 以上但不要刻意艱深
+${SEED_WORDING_RULE[level]}
 - 每句 ${isProverb ? '8～30' : '8～20'} 個英文字
 
 句型：${pattern.text}
@@ -165,18 +167,64 @@ export const normalizePrimaryCategories = (items: any) => {
 };
 
 // 萃取規則（單句與整篇共用）：什麼值得萃取、怎麼寫成可重複使用的形式
-// 使用者程度：萃取與審核共用；要調整難度只改這裡
-const LEARNER_PROFILE = `使用者是中高級英文學習者（約 CEFR B2），母語是中文，住在澳洲。已經會日常基礎搭配（例如 listen to、lead to、respond to、look forward to、make a decision、take a photo），想學更道地、更進階、或中文母語者常用錯的說法。`;
+// 使用者程度：萃取、審核、示範例句共用；各程度的文字都在下面這幾張表
+// 英文程度（docs/plans/learner-level.md）：B2 的文字就是修改前的原文，不要改（tests/learnerLevel.test.ts 快照）
+const LEARNER_PROFILES: Record<Exclude<LearnerLevel, 'any'>, string> = {
+    B1: `使用者是中級英文學習者（約 CEFR B1），母語是中文，住在澳洲。已經會最基本的日常用語（例如 listen to、take a photo、go shopping），想學日常常用、道地、或中文母語者常用錯的說法。`,
+    B2: `使用者是中高級英文學習者（約 CEFR B2），母語是中文，住在澳洲。已經會日常基礎搭配（例如 listen to、lead to、respond to、look forward to、make a decision、take a photo），想學更道地、更進階、或中文母語者常用錯的說法。`,
+    C1: `使用者是高級英文學習者（約 CEFR C1），母語是中文，住在澳洲。常見的片語動詞與搭配都已經熟悉（例如 look forward to、make a decision、get rid of、take advantage of），想學較少見、語域正式或語氣細膩的說法。`,
+};
+const learnerProfile = (level: Exclude<LearnerLevel, 'any'>) => LEARNER_PROFILES[level];
 
-const EXTRACTION_RULES = `■ 使用者程度
-${LEARNER_PROFILE}
-- B2 學習者已經會的基礎用法不要萃取
+// 萃取「已經會、不要萃取」那一段
+const EXTRACTION_LEVEL_BLOCK: Record<LearnerLevel, string> = {
+    any: `- 不限程度：基礎用法也可以萃取，只要寫得出中文母語者會用錯或想不到的學習重點`,
+    B1: `${LEARNER_PROFILES.B1}
+- B1 學習者已經會的最基本用法（例如 listen to、take a photo、go shopping）不要萃取`,
+    B2: `${LEARNER_PROFILES.B2}
+- B2 學習者已經會的基礎用法不要萃取`,
+    C1: `${LEARNER_PROFILES.C1}
+- C1 學習者已經熟悉的常見片語動詞與搭配不要萃取；下方「什麼值得萃取」的例子只說明類型，日常常見的片語動詞與搭配（例如 run out of、make a mistake）對 C1 已熟，不要萃取；只萃取較少見、語域正式或語氣細膩的用法`,
+};
+
+// 審核第 0 項（題號固定，諺語段落指向第 1、2、5、6、3 項）
+const REVIEW_LEVEL_ITEM: Record<LearnerLevel, string> = {
+    any: `0. （不限程度）基礎用法也可以保留，不要因為用法基礎就刪除；只看下面其他項目`,
+    B1: `0. 這是 B1 學習者已經會的最基本用法嗎？（例如 listen to、take a photo、go shopping）是就刪除`,
+    B2: `0. 這是 B2 學習者已經會的基礎用法嗎？（例如 listen to、lead to、[number] minutes each）是就刪除`,
+    C1: `0. 這是 C1 學習者已經熟悉的常見片語動詞或搭配嗎？（例如 look forward to、make a decision、get rid of、run out of）是就刪除`,
+};
+
+// 示範例句的用字（句型本身照用）
+const SEED_WORDING_RULE: Record<LearnerLevel, string> = {
+    any: `- 自然道地、母語者真的會這樣說；日常常用，不刻意艱深`,
+    B1: `- 自然道地、母語者真的會這樣說；句型本身照用，其他部分用字以 B1 程度為主，避免艱深或正式的詞`,
+    B2: `- 自然道地、母語者真的會這樣說；用字符合 B2 以上但不要刻意艱深`,
+    C1: `- 自然道地、母語者真的會這樣說；句型本身照用，其他部分用字以 C1 程度為主，可用較正式、細膩的說法`,
+};
+
+/** 造句檢查附加段：只影響建議改法的用字，不影響通過與否；「不限」不加（與修改前相同） */
+export function buildLevelCheckAddon(level: LearnerLevel): string {
+    if (level === 'any') return '';
+    return `
+
+另外，使用者的英文程度約 ${level} 程度：
+- 提供 suggestedRevision 時，替換的用字以 ${level} 程度為主
+- 不可因為程度提出修改：不要只為了配合程度把字換成更難或更簡單的字；上面四點照常檢查，真的有問題才提出
+- 目標句型、語組、諺語一律保留
+- 程度不影響 natural、grammar、spelling 的判斷`;
+}
+
+function extractionRules(level: LearnerLevel): string {
+    return `■ 使用者程度
+${EXTRACTION_LEVEL_BLOCK[level]}
 
 ■ 什麼值得萃取（至少符合一項）：
 - 中文母語者自己不容易寫出來的搭配（例如 make a mistake、trigger a bushfire、heavy rain）
 - 意思不能從字面推出來的固定說法（片語動詞、慣用語，例如 run out of、on the verge of）
 - 可以套用到很多情境的句子骨架（例如 What [someone] is about to [verb] is...、the [hottest] [day] since [year]）
 - 原句明確在引用一句廣為流傳的英文諺語（例如 The early bird catches the worm）
+（排序：學習價值相近時，較進階的排前面）
 
 ■ 不要萃取
 - 字面意思相加、一看就懂的普通組合（例如 early spring、big house、very happy）
@@ -217,8 +265,9 @@ ${LEARNER_PROFILE}
 ■ 示範例句 seedExamples
 - 至少 5 句，由你新寫，不可摘錄原句
 - 必須使用 text 一般化後的寫法，套在不同的情境裡（日常、職場、新聞等），讓使用者看出它能用在哪些地方`;
+}
 
-export function buildExtractFromSentencePrompt(sentenceText: string, sentenceTranslation: string, existingPatterns: string[] = []): string {
+export function buildExtractFromSentencePrompt(sentenceText: string, sentenceTranslation: string, existingPatterns: string[] = [], level: LearnerLevel = 'B2'): string {
     const existingBlock = existingPatterns.length > 0
         ? `
 ■ 這句已經萃取過以下句型（使用者正在練習）：
@@ -229,7 +278,7 @@ ${existingPatterns.map(t => `- ${t}`).join('\n')}
     return `這是使用者既有的雙語分析框架（結構句型 Structural Patterns / 片語 Phrases / 語組 Collocations / 諺語 Proverbs 四分類）。
 輸入是一句英文和它的中文翻譯。請從這句話找出值得學習的句型、片語、語組、諺語，**最多 3 個**，依學習價值由高到低排列。一句話裡可能同時有一個結構句型和一個語組，都要各自拆出來；**如果沒有值得學的，就回傳空陣列 []，不要硬找**。
 
-${EXTRACTION_RULES}
+${extractionRules(level)}
 ${existingBlock}
 每個項目要包含：
 - category（四選一："structural"、"phrase"、"collocation"、"proverb"）
@@ -263,11 +312,11 @@ ${PRIMARY_CATEGORY_GUIDE}
 `;
 }
 
-export function buildExtractFromTextPrompt(sourceText: string): string {
+export function buildExtractFromTextPrompt(sourceText: string, level: LearnerLevel = 'B2'): string {
     return `這是使用者既有的雙語分析框架（結構句型 Structural Patterns / 片語 Phrases / 語組 Collocations / 諺語 Proverbs 四分類）。
 輸入為一段完整的英文段落。請從這段文字找出值得學習的句型、片語、語組、諺語，**最多 12 個**，依學習價值由高到低排列。請考慮跨句子的語境關聯，不要逐句機械式拆解；**同一個用法只列一次**；**如果沒有值得學的，就回傳空陣列 []，不要硬找**。
 
-${EXTRACTION_RULES}
+${extractionRules(level)}
 
 每個項目要包含：
 - category（四選一："structural"、"phrase"、"collocation"、"proverb"）
@@ -303,8 +352,10 @@ ${sourceText}
 // 萃取審核：萃取完後再逐項檢查一次（一次只做一件事，比在萃取提示詞裡塞更多規則可靠）
 export function buildReviewExtractionPrompt(
     sentenceText: string,
-    candidates: { index: number; category: string; text: string; meaningZh: string; learningPoint: string }[]
+    candidates: { index: number; category: string; text: string; meaningZh: string; learningPoint: string }[],
+    level: LearnerLevel = 'B2'   // 沒帶＝B2（修改前的提示詞）
 ): string {
+    const profileBlock = level === 'any' ? '' : `使用者程度：${learnerProfile(level)}\n\n`;
     const list = candidates.map(c =>
         `${c.index}. [${c.category}] ${c.text}\n   中文：${c.meaningZh}\n   學習重點：${c.learningPoint}`
     ).join('\n');
@@ -315,10 +366,8 @@ export function buildReviewExtractionPrompt(
 萃取結果（前面的數字是 index）：
 ${list}
 
-使用者程度：${LEARNER_PROFILE}
-
-檢核清單：
-0. 這是 B2 學習者已經會的基礎用法嗎？（例如 listen to、lead to、[number] minutes each）是就刪除
+${profileBlock}檢核清單：
+${REVIEW_LEVEL_ITEM[level]}
 1. 動詞是否為原形？（例如 recorded → record）不是就修正寫法
 2. 是否含有原句碰巧出現、不屬於核心用法的字？（例如 actually、several、more of、具體的月份或地名）有就修正，拿掉這些字或改成方括號空格
 3. 是否與同一批其他項目重疊或互相涵蓋？有就刪除學習價值較低的那個

@@ -1,5 +1,6 @@
 import { storage, appId, auth } from '../firebase';
 import { ExtractStepTiming } from '../utils/extractTiming';
+import { getLearnerLevel, type LearnerLevel } from '../utils/learnerLevel';
 import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import { LanguagePattern } from '../types';
@@ -329,18 +330,20 @@ export async function extractPatternsFromSentence(
     sentenceText: string,
     sentenceTranslation: string,
     existingPatterns: string[] = []   // 這句之前已萃取出的句型（重新萃取時避免重複）
-  ): Promise<{ patterns: Omit<LanguagePattern, 'id' | 'sourceMaterialId' | 'sourceLabel' | 'exampleSentences' | 'unlockedGroups'>[]; review: ExtractReviewSummary; timing: ExtractStepTiming[] }> {
+  ): Promise<{ patterns: Omit<LanguagePattern, 'id' | 'sourceMaterialId' | 'sourceLabel' | 'exampleSentences' | 'unlockedGroups'>[]; review: ExtractReviewSummary; timing: ExtractStepTiming[]; level: LearnerLevel }> {
+    // 開頭讀一次：萃取與審核用同一個程度（中途改設定不影響這次）
+    const level = getLearnerLevel();
     const timing: ExtractStepTiming[] = [];
     const extractStartedAt = performance.now();
     const data = await callAiText<{ patterns: any[]; meta?: ExtractMeta }>('extractFromSentence', {
         sentenceText,
         sentenceTranslation: (sentenceTranslation || '').slice(0, 1000),
         ...(existingPatterns.length > 0 ? { existingPatterns: existingPatterns.map(t => t.slice(0, 300)).slice(0, 20) } : {})
-    });
+    }, { learnerLevel: level });
     timing.push(stepTiming('萃取', extractStartedAt, data.meta));
     const patterns = data.patterns || [];
     const review: ExtractReviewSummary = { dropped: 0, fixed: 0, reviewed: false };
-    if (patterns.length === 0) return { patterns, review, timing };
+    if (patterns.length === 0) return { patterns, review, timing, level };
     const reviewStartedAt = performance.now();
 
     // 第二步：逐項審核（保留／修正／刪除）；審核失敗時直接沿用第一步的結果
@@ -353,7 +356,7 @@ export async function extractPatternsFromSentence(
                 meaningZh: (p.meaningZh || '').slice(0, 500),
                 learningPoint: ((p as any).learningPoint || '').slice(0, 300)
             }))
-        });
+        }, { learnerLevel: level });
         const reviewed = patterns.flatMap((p, i) => {
             const res = (r.results || []).find(x => x.index === i);
             if (res?.action === 'drop') { review.dropped++; return []; }
@@ -362,11 +365,11 @@ export async function extractPatternsFromSentence(
         });
         review.reviewed = true;
         timing.push(stepTiming('審核', reviewStartedAt, r.meta));
-        return { patterns: reviewed, review, timing };
+        return { patterns: reviewed, review, timing, level };
     } catch (err) {
         console.warn('[萃取] 審核失敗，沿用萃取結果:', err);
         timing.push({ step: '審核（失敗）', ms: Math.round(performance.now() - reviewStartedAt), model: '' });
-        return { patterns, review, timing };
+        return { patterns, review, timing, level };
     }
 }
 
@@ -453,13 +456,14 @@ export async function generatePracticeImage(
 
 export async function extractPatternsFromText(
     sourceText: string
-  ): Promise<{ patterns: Omit<LanguagePattern, 'id' | 'sourceMaterialId' | 'sourceLabel' | 'exampleSentences' | 'unlockedGroups'>[]; timing: ExtractStepTiming[] }> {
+  ): Promise<{ patterns: Omit<LanguagePattern, 'id' | 'sourceMaterialId' | 'sourceLabel' | 'exampleSentences' | 'unlockedGroups'>[]; timing: ExtractStepTiming[]; level: LearnerLevel }> {
     if (sourceText.length > 30000) {
         throw new Error('文字太長（超過 30000 字），請分段匯入');
     }
     const startedAt = performance.now();
-    const data = await callAiText<{ patterns: any[]; meta?: ExtractMeta }>('extractFromText', { sourceText });
-    return { patterns: data.patterns, timing: [stepTiming('萃取', startedAt, data.meta)] };
+    const level = getLearnerLevel();
+    const data = await callAiText<{ patterns: any[]; meta?: ExtractMeta }>('extractFromText', { sourceText }, { learnerLevel: level });
+    return { patterns: data.patterns, timing: [stepTiming('萃取', startedAt, data.meta)], level };
 }
 
 
@@ -515,14 +519,16 @@ export async function translateSentences(
     return allTranslations;
 }
 
-async function callAiText<T>(task: string, payload: any): Promise<T> {
+async function callAiText<T>(task: string, payload: any, opts?: { learnerLevel?: LearnerLevel }): Promise<T> {
+    // 英文程度與 task、payload 同層（不改各呼叫處的 payload）；後端只在相關工作使用
+    const learnerLevel = opts?.learnerLevel ?? getLearnerLevel();
     const user = auth.currentUser;
     if (!user) throw new Error('請先登入');
     const idToken = await user.getIdToken();
     const res = await fetch('/.netlify/functions/ai-text', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${idToken}` },
-        body: JSON.stringify({ task, payload })
+        body: JSON.stringify({ task, payload, learnerLevel })
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data?.error || `請求失敗 (HTTP ${res.status})`);

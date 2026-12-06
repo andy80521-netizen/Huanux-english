@@ -5,6 +5,7 @@ import { auth, isFirebaseReady, googleProvider, isUsingDefaultConfig } from '../
 import { googleLoginErrorMessage, resetPasswordErrorMessage, RESET_SENT_MESSAGE } from '../utils/authMessages';
 import { getVoices, speakTextPromise } from '../utils';
 import { ThemeMode } from '../utils/theme';
+import { getLearnerLevel, setLearnerLevel, learnerLevelDescription, type LearnerLevel } from '../utils/learnerLevel';
 import type { SyncStatus } from '../utils/syncStatus';
 import SegmentedControl from './ui/SegmentedControl';
 import Button from './ui/Button';
@@ -21,6 +22,12 @@ interface Props {
 
 const PersonalMode: React.FC<Props> = ({ user, syncStatus, voicePrefs, setVoicePrefs, themeMode, setThemeMode }) => {
     const [availableVoices, setAvailableVoices] = useState<SpeechSynthesisVoice[]>([]);
+    // 英文程度：只存在這台裝置，PersonalMode 自己管理（不經過 App）
+    const [learnerLevel, setLearnerLevelState] = useState<LearnerLevel>(() => getLearnerLevel());
+    const changeLearnerLevel = (level: LearnerLevel) => {
+        setLearnerLevel(level);
+        setLearnerLevelState(getLearnerLevel());
+    };
     const [email, setEmail] = useState('');
     const [password, setPassword] = useState('');
     const [name, setName] = useState('');
@@ -273,6 +280,22 @@ const PersonalMode: React.FC<Props> = ({ user, syncStatus, voicePrefs, setVoiceP
                         { value: 'dark', label: '深色', icon: <Moon size={14} aria-hidden="true" /> },
                     ]}
                 />
+            </section>
+            <section aria-labelledby="level-h" className="flex flex-col gap-3">
+                <h2 id="level-h" className="text-[13px] font-medium text-muted">英文程度</h2>
+                <SegmentedControl<LearnerLevel>
+                    label="英文程度"
+                    value={learnerLevel}
+                    onChange={changeLearnerLevel}
+                    options={[
+                        { value: 'any', label: '不限' },
+                        { value: 'B1', label: 'B1' },
+                        { value: 'B2', label: 'B2' },
+                        { value: 'C1', label: 'C1' },
+                    ]}
+                />
+                <p className="text-[12px] leading-relaxed text-muted">{learnerLevelDescription(learnerLevel)}</p>
+                <p className="text-[12px] leading-relaxed text-muted">只存在這台裝置的這個 App（加到主畫面的 App 與瀏覽器要各設一次）；只影響之後的萃取、示範例句與造句建議，已存的句型不會重算。</p>
             </section>
             <section aria-labelledby="voice-h" className="flex flex-col gap-4">
                 <h2 id="voice-h" className="text-[13px] font-medium text-muted">語音設定</h2>
