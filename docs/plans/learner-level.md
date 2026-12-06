@@ -40,6 +40,10 @@
    - 審核第 5 項（字面相加）例子維持「字面相加」，與「基礎」分清楚
    - 示範例句：「句型本身照用；句子其他部分的用字以 X 程度為主」
    - 造句檢查：**附加段** `buildLevelCheckAddon(level)` 接在提示詞後面（比照語組），`buildCheckSentencePrompt` 與 ai-text 那一行呼叫都不改。附加段只說「已經需要修改時，替換用字以 X 程度為主；不可因程度提出修改；目標句型、語組、諺語一律保留；不影響 natural／grammar／spelling」
+   - **逐函式允許的差異**（B2 呼叫時）：`buildExtractFromSentencePrompt`、`buildExtractFromTextPrompt`＝舊字串＋排序規則一行；`buildReviewExtractionPrompt`、`buildRegenerateSeedsPrompt`、`buildCheckSentencePrompt`＝**逐字相同、零差異**；快照比對整份字串
+   - 提示詞函式的程度參數一律**選填，沒帶＝B2**（舊測試與舊呼叫輸出不變）；實際送出時一律由 ai-text 傳入正規化後的值（缺值＝B1）
+   - 示範例句用字行（`buildRegenerateSeedsPrompt` 第 112 行附近）四個分支：B2 維持現行；B1「用字以 B1 程度為主，避免艱深或正式的詞」；C1「用字以 C1 程度為主，可用較正式、細膩的說法」；不限「自然道地、母語者真的會這樣說；日常常用，不刻意艱深」。「不限」時 `使用者程度：…` 那一行整行省略（不留空標題）
+   - C1 的「已經會、不要萃取」那一行加一句：「上方『值得萃取』的例子只說明類型；日常常見的片語動詞與搭配（例如 run out of）對 C1 已熟，不要萃取」（O-3 補充，DeepSeek）
    - **B2 快照的範圍**（O-1）：各「基礎提示詞函式」以 B2 呼叫時（`buildExtractFromSentencePrompt`、整段萃取、`buildReviewExtractionPrompt`、`buildRegenerateSeedsPrompt`、`buildCheckSentencePrompt`）輸出與修改前相同，只允許一處差異：排序規則一行（加在「■ 什麼值得萃取」段落最後）。**另外**，B2 實際送出的造句檢查＝基礎提示詞＋`buildLevelCheckAddon('B2')`（附加段非空，說「替換用字以 B2 為主」）；快照測試分兩段斷言：基礎部分等於修改前、附加段等於規劃文字。示範例句 B2 那一行維持現行「用字符合 B2 以上但不要刻意艱深」，不算差異
 4. **設定畫面**：個人頁「外觀」與「語音設定」之間新增一區（`<section aria-labelledby="level-h">` 比照現有樣式），標題「英文程度」，SegmentedControl：不限／B1／B2／C1（不改共用元件），下方一行說明目前選項效果；另一行「只存在這台裝置的這個 App；只影響之後的萃取與建議，已存的句型不會重算」。PersonalMode 自己用 `useState(() => getLearnerLevel())`，App.tsx 不改
 5. **顯示這次用的程度**：萃取、審核回應的 `meta` 加上 `level`（寫在 `model` 後面，`tests/extractTiming.test.ts` 釘住 `meta: { model: ` 的寫法）；萃取訊息的花費後面加「程度：B1」，在 `formatExtractTiming` **外面**接上（該函式輸出有精確比對測試，不改）
@@ -114,6 +118,7 @@
 - DeepSeek：舊版前端沒帶程度時，後端建議用 B2 以免行為突然改變 → 列為擁有者決定第 2 題（建議維持 B1，與預設一致；網頁重新整理就是新版）
 - DeepSeek：說明文字要講清楚「加到主畫面的 App 與 Safari 分開存」→ 已在做法 4
 - 退回判斷（全新子代理）：🟠 O-3「值得萃取」例子在 C1 與「已經會」例子重疊（make a mistake、run out of、on the verge of 同時被叫萃取又不萃取），且 B2 快照的「make a mistake 修正」沒寫成什麼 → **修正**：「值得萃取」段落各程度都不改、C1「已經會」例子換成不重疊的用法、B2 只剩排序規則一處差異；🟡 extractTiming 測試的兩個限制 → 寫進做法 5
+- 第 2 輪質詢（O-1～O-3）：Codex「沒有重大問題」；Gemini、Nemotron 三條都同意已解決；DeepSeek 認為 O-3 在 C1 仍有優先級張力（run out of 是常見片語動詞）並建議逐函式寫明 B2 差異、寫清 B1／C1 例句用字 → **全部採納**寫進做法 3；Gemini 建議「不限」時省略「使用者程度」整行 → 採納。laguna 模型已下架（404），本輪缺席
 - 駁回：Nemotron「後端記錄 level 供分析」（`meta.level` 已在回應中，不另存紀錄，避免多存資料）；DeepSeek「沒設定過時多顯示一行預設提示」（說明行已顯示目前選項，不需要）
 
 ## 需要擁有者決定
