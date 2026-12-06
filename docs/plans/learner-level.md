@@ -26,7 +26,7 @@
 - `src/components/PersonalMode.tsx`（設定畫面；自己管理狀態，**不改 App.tsx**）
 - `src/components/MaterialDetailView.tsx`、`src/components/MaterialImportMode.tsx`（萃取訊息顯示這次用的程度）
 - `src/utils/theme.ts`（`getBrowserStorage()`：localStorage 存取的安全寫法）
-- `tests/proverbCategory.test.ts`（第 102～130 行：`buildCheckSentencePrompt(payload.patternText, payload.userSentence, category)` 寫法固定、collocation 與不帶類別提示詞相同）、`tests/collocationPick.test.ts`、`tests/extractDedupCategory.test.ts`（審核「第 3 項」題號）、`tests/syncStatus.test.ts`（`<PersonalMode[^>]*syncStatus=`）、`tests/transcribeOrder.test.ts`（node 環境走 callAiText）
+- `tests/proverbCategory.test.ts`（第 102～130 行：`buildCheckSentencePrompt(payload.patternText, payload.userSentence, category)` 寫法固定、collocation 與不帶類別提示詞相同）、`tests/collocationPick.test.ts`、`tests/extractDedupCategory.test.ts`（審核「第 3 項」題號）、`tests/syncStatus.test.ts`（`<PersonalMode[^>]*syncStatus=`）、`tests/transcribeOrder.test.ts`（node 環境走 callAiText）、`tests/extractTiming.test.ts`（`formatExtractTiming` 精確輸出、`meta: { model: ` 寫法）
 
 ## 做法
 1. **程度值**：固定為 `'any' | 'B1' | 'B2' | 'C1'`（「不限」＝`any`），前後端各一份清單、測試確認一致
@@ -36,21 +36,21 @@
 3. **提示詞**（對照表見下）：
    - `LEARNER_PROFILE` 改成依程度產生的 `learnerProfile(level)`
    - 萃取（單句、整段）、審核：「已經會的基礎用法不要萃取」與審核第 0 項的說明和例子**依程度**；「不限」第 0 項改寫成「（不限程度）不要因為用法基礎就刪除」，**題號固定不重排**（諺語段落指向第 1、2、5、6、3 項）
-   - 「值得萃取」的例子改成不受程度影響的類型說明（例子依程度表）；並加排序規則「學習價值相近時，較進階的排前面」（避免基礎用法在數量上限內排擠進階用法）
+   - 「■ 什麼值得萃取」整段（含 make a mistake、run out of、on the verge of 等例子）**四個程度都不改**：這些例子是說明「類型」；程度只影響「已經會、不要萃取」那一行與審核第 0 項（O-3：對照表 C1 的「已經會」例子改成不與這段重疊的用法）。另加排序規則一行「學習價值相近時，較進階的排前面」（避免基礎用法在數量上限內排擠進階用法）
    - 審核第 5 項（字面相加）例子維持「字面相加」，與「基礎」分清楚
    - 示範例句：「句型本身照用；句子其他部分的用字以 X 程度為主」
    - 造句檢查：**附加段** `buildLevelCheckAddon(level)` 接在提示詞後面（比照語組），`buildCheckSentencePrompt` 與 ai-text 那一行呼叫都不改。附加段只說「已經需要修改時，替換用字以 X 程度為主；不可因程度提出修改；目標句型、語組、諺語一律保留；不影響 natural／grammar／spelling」
-   - **B2 的提示詞與修改前相同**（只允許 make a mistake 例子的修正與排序規則）→ 快照測試保護回歸
+   - **B2 快照的範圍**（O-1）：各「基礎提示詞函式」以 B2 呼叫時（`buildExtractFromSentencePrompt`、整段萃取、`buildReviewExtractionPrompt`、`buildRegenerateSeedsPrompt`、`buildCheckSentencePrompt`）輸出與修改前相同，只允許一處差異：排序規則一行（加在「■ 什麼值得萃取」段落最後）。**另外**，B2 實際送出的造句檢查＝基礎提示詞＋`buildLevelCheckAddon('B2')`（附加段非空，說「替換用字以 B2 為主」）；快照測試分兩段斷言：基礎部分等於修改前、附加段等於規劃文字。示範例句 B2 那一行維持現行「用字符合 B2 以上但不要刻意艱深」，不算差異
 4. **設定畫面**：個人頁「外觀」與「語音設定」之間新增一區（`<section aria-labelledby="level-h">` 比照現有樣式），標題「英文程度」，SegmentedControl：不限／B1／B2／C1（不改共用元件），下方一行說明目前選項效果；另一行「只存在這台裝置的這個 App；只影響之後的萃取與建議，已存的句型不會重算」。PersonalMode 自己用 `useState(() => getLearnerLevel())`，App.tsx 不改
-5. **顯示這次用的程度**：萃取、審核回應的 `meta` 加上 `level`；萃取訊息的花費後面加「程度：B1」
+5. **顯示這次用的程度**：萃取、審核回應的 `meta` 加上 `level`（寫在 `model` 後面，`tests/extractTiming.test.ts` 釘住 `meta: { model: ` 的寫法）；萃取訊息的花費後面加「程度：B1」，在 `formatExtractTiming` **外面**接上（該函式輸出有精確比對測試，不改）
 
-### 對照表（各程度說明；用字程度欄待擁有者決定「不限」）
+### 對照表（各程度說明；「不限」用字欄為建議答案，待擁有者核准）
 | 程度 | 使用者描述 | 萃取「已經會、不要萃取」例子 | 示範例句／造句建議用字 |
 |---|---|---|---|
-| 不限 | 不描述程度 | 不排除基礎用法；基礎用法只要寫得出中文母語者會用錯的地方就可以萃取 | 見「需要擁有者決定」 |
+| 不限 | 不描述程度 | 不排除基礎用法；基礎用法只要寫得出中文母語者會用錯的地方就可以萃取 | 示範例句：「用字自然道地、日常常用，不刻意艱深」（約 B1～B2）；造句檢查：`buildLevelCheckAddon('any')` 回傳空字串＝與修改前相同（O-2） |
 | B1 | 中級，已會最基本的日常用語 | listen to、take a photo、go shopping（要萃取：look forward to、make a decision、run out of） | B1 為主 |
 | B2 | 現行文字 | 現行例子 | B2 以上但不刻意艱深（現行） |
-| C1 | 高級，常見片語動詞、搭配已熟 | run out of、make a mistake、on the verge of；只萃取較少見、語域正式或語氣細膩的用法 | C1 |
+| C1 | 高級，常見片語動詞、搭配已熟 | look forward to、make a decision、get rid of、take advantage of；只萃取較少見、語域正式或語氣細膩的用法 | C1 |
 
 ## 驗收條件
 - ✅ 前端：預設 B1；選擇後存到 localStorage；不認得 → B1；`setItem` 拋錯時這次執行期間仍送使用者選的值；沒有 localStorage（node）時 `callAiText` 照常送出 B1；請求本體帶 `learnerLevel`、`payload` 裡沒有；萃取與審核用同一個值
@@ -106,5 +106,19 @@
 - 🟡 預設 B1 會讓所有人立刻改變、需要回歸保護 → B2 快照測試；報告告知擁有者
 - 🟡 iPhone Safari 與主畫面 App 設定分開 → 說明文字與試用步驟
 - 🟡 設定畫面位置與文案 → 見做法 4
+
+## 委員會第一輪（2026-12-06）
+- Codex 🟠 O-1：B2 快照「只允許兩處差異」與「B2 也要加造句附加段」互相矛盾 → **修正**：快照範圍改成「基礎提示詞函式」，附加段另外斷言（見做法 3）
+- Codex 🟠 O-2：「不限」的例句與造句用字沒有規格 → **修正**：寫進對照表的建議答案，列為擁有者決定第 1 題
+- Gemini、Nemotron、DeepSeek：與問題盤點重複（localStorage 例外、node 環境、注入、排擠、過度修改、萃取與審核同值、附加段不可放進 `buildCheckSentencePrompt`）→ 已在做法中
+- DeepSeek：舊版前端沒帶程度時，後端建議用 B2 以免行為突然改變 → 列為擁有者決定第 2 題（建議維持 B1，與預設一致；網頁重新整理就是新版）
+- DeepSeek：說明文字要講清楚「加到主畫面的 App 與 Safari 分開存」→ 已在做法 4
+- 退回判斷（全新子代理）：🟠 O-3「值得萃取」例子在 C1 與「已經會」例子重疊（make a mistake、run out of、on the verge of 同時被叫萃取又不萃取），且 B2 快照的「make a mistake 修正」沒寫成什麼 → **修正**：「值得萃取」段落各程度都不改、C1「已經會」例子換成不重疊的用法、B2 只剩排序規則一處差異；🟡 extractTiming 測試的兩個限制 → 寫進做法 5
+- 駁回：Nemotron「後端記錄 level 供分析」（`meta.level` 已在回應中，不另存紀錄，避免多存資料）；DeepSeek「沒設定過時多顯示一行預設提示」（說明行已顯示目前選項，不需要）
+
+## 需要擁有者決定
+1. 「不限」時示範例句與造句建議的用字：建議「示範例句用自然道地的日常英文（約 B1～B2）；造句檢查不加程度說明（與現在一樣）」
+2. 舊版畫面（沒重新整理）送來的請求沒有程度：建議當作 B1（與預設一致）
+3. 知悉：上線後所有人預設 B1，萃取結果會比現在多一些（B2 → B1），想維持現狀可改選 B2
 
 ## 進度紀錄
