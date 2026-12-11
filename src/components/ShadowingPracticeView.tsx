@@ -996,23 +996,29 @@ export default function ShadowingPracticeView({ material, sentenceIndex, onBack,
             
             // 【2026-12-06】總分 > 50 就累加熟練度（上限 MASTERY_MAX＝300）（計算集中在 nextShadowingMastery，寫入與畫面共用同一份結果）
             const passed = isShadowingPass(scores);
-            const before = sentence.mastery;
-            const { mastery: newMastery, gain } = nextShadowingMastery(before, scores);
-            if (!isStale()) setMasteryResult({ before, after: newMastery, gain });
             
             // 交易內讀最新的句子陣列、只改這一句的熟練度與分數：
             // 不可用畫面上的舊陣列整個寫回，否則會蓋掉同時在別處修改的時間、原始時間或刪除（Codex，PR-G）
+            // 【2026-12-12】新熟練度也以交易內最新的值計算：畫面還沒更新就按「再念一次」時，
+            // 用畫面上的舊值會把上一次加的分數蓋掉（擁有者回報「再念一次後剛剛的分數消失」）
             const lastScores = { content: scores.content, fluency: scores.fluency, total: scores.total };
+            let committed: { before: number; after: number; gain: number } | null = null;
             await runTransaction(db, async (tx) => {
+                committed = null;   // 交易可能重試：只保留最後一次實際寫入的結果
                 const ref = doc(db, `artifacts/${appId}/users/${uid}/materials`, material.id);
                 const snap = await tx.get(ref);
                 if (!snap.exists()) throw new Error('找不到這份教材');
                 const latest: MaterialSentence[] = snap.data().sentences || [];
-                if (!latest.some(s => s.id === sentence.id)) return;
+                const current = latest.find(s => s.id === sentence.id);
+                if (!current) return;
+                const before = Number.isFinite(current.mastery) ? current.mastery : 0;
+                const { mastery: newMastery, gain } = nextShadowingMastery(current.mastery, scores);
                 tx.update(ref, { sentences: latest.map(s => (s.id === sentence.id ? { ...s, mastery: newMastery, lastScores } : s)) });
+                committed = { before, after: newMastery, gain };
             });
+            if (!isStale()) setMasteryResult(committed);
             // 自動跟讀摘要：熟練度交易成功才計入（停止或換句後完成的也算；重試評分只算一次）
-            autoRef.current?.attemptScored(autoKey, { passed, total: scores.total, gained: gain });
+            autoRef.current?.attemptScored(autoKey, { passed, total: scores.total, gained: committed?.gain ?? 0 });
 
             // 這句含有已學句型且達到累加熟練度的條件：記錄一次「親口念過」（不影響任何熟練度）
             if (passed && sightingPatternIds && sightingPatternIds.length > 0) {
