@@ -38,8 +38,8 @@ afterEach(() => { vi.useRealTimers(); });
 describe('選句：略過已刪除與已精熟（擁有者決定）', () => {
   it('firstAutoIndex 包含自己、nextAutoIndex 從下一句起；都沒有回傳 -1', async () => {
     const { firstAutoIndex, nextAutoIndex } = await load();
-    // 擁有者 2026-12-06：精熟改為 ≥ 500（並同意修改本測試；原本這句是 500，現在 500 已算精熟，改用 300）
-    const s = list(1000, 'del', 300, 1000, 0);
+    // 擁有者 2026-12-06：精熟改為 ≥ 500；2026-12-12 改為 ≥ 300（並同意修改本測試；這句改用 200）
+    const s = list(1000, 'del', 200, 1000, 0);
     expect(firstAutoIndex(s, 0)).toBe(2);
     expect(firstAutoIndex(s, 2)).toBe(2);
     expect(nextAutoIndex(s, 2)).toBe(4);
@@ -48,7 +48,7 @@ describe('選句：略過已刪除與已精熟（擁有者決定）', () => {
   });
 
   it('目前這句已精熟 → 跳到後面第一句未精熟；後面都精熟 → 直接結束並說明', async () => {
-    const h = await harness(list(1000, 300));
+    const h = await harness(list(1000, 200));
     expect(h.session.begin(0).startNow).toBe(false);
     expect(h.calls.goTo).toEqual([1]);
     h.arrive(1);
