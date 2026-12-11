@@ -25,7 +25,11 @@ import IconButton from './ui/IconButton';
 import TimelineDiagnosticDialog from './TimelineDiagnosticDialog';
 import ProgressBar from './ui/ProgressBar';
 import SegmentedControl from './ui/SegmentedControl';
-import { materialProgress, MASTERY_MAX } from '../utils/materialProgress';
+import { materialProgress, MASTERY_MAX, isSentenceCompleted, nextPracticeIndex } from '../utils/materialProgress';
+import { displayShadowingMastery } from '../utils/shadowingMastery';
+
+// 句子分頁（擁有者 2026-12-12）：熟練度達 300 移到「已完成」
+type SentenceTab = 'active' | 'done';
 
 /** 按「儲存」後等教材資料更新的上限（毫秒） */
 const PENDING_SAVE_MS = 3000;
@@ -52,6 +56,7 @@ export default function MaterialDetailView({ materialId, onBack }: { materialId:
     const audioRef = useRef<HTMLAudioElement>(null);
     const [playingIndex, setPlayingIndex] = useState<number | null>(null);
     const [practiceIndex, setPracticeIndex] = useState<number | null>(null);
+    const [sentenceTab, setSentenceTab] = useState<SentenceTab>('active');
     const [extractingIndex, setExtractingIndex] = useState<number | null>(null);
     const [extractMessage, setExtractMessage] = useState<{ text: string, isError: boolean } | null>(null);
     const [showTrash, setShowTrash] = useState(false);
@@ -192,7 +197,8 @@ export default function MaterialDetailView({ materialId, onBack }: { materialId:
     // 實際位置 vs 顯示序號：寫入、播放、萃取一律用句子在陣列中的實際位置；導覽與顯示只看未刪除的句子
     const activeIndices = material.sentences.map((s, i) => (s.deleted ? -1 : i)).filter(i => i >= 0);
     const deletedIndices = material.sentences.map((s, i) => (s.deleted ? i : -1)).filter(i => i >= 0);
-    const lastActiveIndex = activeIndices[activeIndices.length - 1];
+    const doneIndices = activeIndices.filter(i => isSentenceCompleted(material.sentences[i]));
+    const practicingIndices = activeIndices.filter(i => !isSentenceCompleted(material.sentences[i]));
 
     if (retellTarget) {
         return (
@@ -214,11 +220,12 @@ export default function MaterialDetailView({ materialId, onBack }: { materialId:
                 onBack={() => setPracticeIndex(null)} 
                 onNext={() => setPracticeIndex(prev => {
                     if (prev === null) return prev;
-                    const next = activeIndices.find(i => i > prev);
-                    return next !== undefined ? next : prev;
+                    // 跳過已完成的句子；剛練到 300 的這一句離開後才移到「已完成」
+                    const next = nextPracticeIndex(material.sentences, prev);
+                    return next !== -1 ? next : prev;
                 })}
                 onJump={(index) => setPracticeIndex(index)}
-                isLastSentence={practiceIndex === lastActiveIndex}
+                isLastSentence={nextPracticeIndex(material.sentences, practiceIndex) === -1}
                 sightingPatternIds={sightings?.bySentence?.[material.sentences[practiceIndex]?.id] || []}
             />
         );
@@ -595,9 +602,28 @@ export default function MaterialDetailView({ materialId, onBack }: { materialId:
                         onEnded={() => setPlayingIndex(null)}
                     />
 
+                    <div className="pt-3">
+                        <SegmentedControl<SentenceTab>
+                            label="句子分頁"
+                            value={sentenceTab}
+                            onChange={setSentenceTab}
+                            options={[
+                                { value: 'active', label: '練習中' },
+                                { value: 'done', label: `已完成（${doneIndices.length}）` },
+                            ]}
+                        />
+                    </div>
+
+                    {sentenceTab === 'active' && practicingIndices.length === 0 && (
+                        <p className="py-10 text-center text-sm text-muted">這個單元的句子都完成了，可以到「已完成」複習</p>
+                    )}
+                    {sentenceTab === 'done' && doneIndices.length === 0 && (
+                        <p className="py-10 text-center text-sm text-muted">還沒有完成的句子；熟練度達 300 的句子會移到這裡</p>
+                    )}
+
                     <div className="flex flex-col gap-3 lg:gap-0">
-                        {material.sentences.map((s, i) => {
-                            if (s.deleted) return null;
+                        {(sentenceTab === 'done' ? doneIndices : practicingIndices).map((i) => {
+                            const s = material.sentences[i];
                             const mastery = Number.isFinite(s.mastery) ? s.mastery : 0;
                             const isCompleted = mastery >= MASTERY_MAX;
                             const patternIds = (sightings?.bySentence?.[s.id] || []).filter(pid => patternNames[pid]);
@@ -657,7 +683,7 @@ export default function MaterialDetailView({ materialId, onBack }: { materialId:
                                                 tone={isCompleted ? 'gold' : 'accent'}
                                                 className="w-16"
                                             />
-                                            <span className="font-reading text-[15px] tabular-nums text-ink">{mastery}</span>
+                                            <span className="font-reading text-[15px] tabular-nums text-ink">{displayShadowingMastery(mastery)}</span>
                                         </div>
                                         <div className="ml-auto flex items-center gap-1">
                                             <IconButton

@@ -994,7 +994,7 @@ export default function ShadowingPracticeView({ material, sentenceIndex, onBack,
                 throw new Error("無法取得使用者資訊，請重新登入。");
             }
             
-            // 【2026-12-06】總分 > 50 就累加熟練度（上限 500）（計算集中在 nextShadowingMastery，寫入與畫面共用同一份結果）
+            // 【2026-12-06】總分 > 50 就累加熟練度（上限 MASTERY_MAX＝300）（計算集中在 nextShadowingMastery，寫入與畫面共用同一份結果）
             const passed = isShadowingPass(scores);
             const before = sentence.mastery;
             const { mastery: newMastery, gain } = nextShadowingMastery(before, scores);

@@ -9,7 +9,7 @@ export const AUTO_SILENT_STOP = 2;
 export const SILENT_VOICED_MS = 300;
 import { MASTERY_MAX } from './materialProgress';
 
-/** 熟練度達到這個值就算精熟（與教材畢業門檻相同，擁有者 2026-12-06 改為 500） */
+/** 熟練度達到這個值就算精熟（與教材畢業門檻相同，擁有者 2026-12-12 改為 300） */
 const MASTERED = MASTERY_MAX;
 
 export interface AutoSentence { id: string; deleted?: boolean; mastery?: number }
