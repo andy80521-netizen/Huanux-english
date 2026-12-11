@@ -30,7 +30,7 @@ describe('nextShadowingMastery', () => {
   });
 
   it('內容低但總分 > 50：照樣加總分', () => {
-    expect(nextShadowingMastery(340, lowContentPass)).toEqual({ mastery: 395, gain: 55 });
+    expect(nextShadowingMastery(140, lowContentPass)).toEqual({ mastery: 195, gain: 55 });
   });
 
   it('總分 50（未超過 50）：不加分', () => {

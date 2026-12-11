@@ -27,7 +27,7 @@ describe('畫面顯示：超過 300 的舊資料顯示成 300', () => {
   it('displayShadowingMastery 封頂 300，缺值視為 0', async () => {
     const { displayShadowingMastery } = (await import('../src/utils/shadowingMastery')) as any;
     expect(displayShadowingMastery(800)).toBe(300);
-    expect(displayShadowingMastery(320)).toBe(320);
+    expect(displayShadowingMastery(220)).toBe(220);
     expect(displayShadowingMastery(undefined)).toBe(0);
   });
   it('跟讀畫面的熟練度數字都經過 displayShadowingMastery；沒通過的說明改成總分門檻', () => {
