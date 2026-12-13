@@ -19,6 +19,7 @@ export interface ExtractJob {
     leaseUntil?: number;
     pauseReason?: 'freeQuota' | 'token' | 'dispatch';
     resumeAfter?: number;
+    requestedAt?: number;
     elapsedMs?: number;
     errorMessage?: string;
     seedQueue?: string[];
@@ -46,8 +47,10 @@ const next = (job: ExtractJob) => (Number(job.attempt) || 0) + 1;
 export function resumeUpdate(job: ExtractJob | null | undefined, now: number): JobUpdate | null {
     if (!job) return null;
     const pausedOk = job.status === 'paused' && !(job.pauseReason === 'freeQuota' && typeof job.resumeAfter === 'number' && now < job.resumeAfter);
+    // 最後動靜＝心跳或最近一次開始／續接的時間（續接後在背景函式認領前，不會被立刻判斷成逾時而一直重複續接）
+    const lastSign = Math.max(Number(job.heartbeatAt) || 0, Number(job.requestedAt) || 0);
     const staleOk = job.status === 'running'
-        && typeof job.heartbeatAt === 'number' && now - job.heartbeatAt > HEARTBEAT_STALE_MS
+        && lastSign > 0 && now - lastSign > HEARTBEAT_STALE_MS
         && !(typeof job.leaseUntil === 'number' && job.leaseUntil > now);
     if (!pausedOk && !staleOk) return null;
     return { update: { attempt: next(job), status: 'running', requestedAt: now }, deleteFields: [...LEASE_FIELDS, 'pauseReason', 'resumeAfter', 'errorMessage'] };
@@ -58,7 +61,8 @@ export function retryFailedUpdate(job: ExtractJob | null | undefined, now: numbe
     if (!job || !['done', 'error', 'cancelled'].includes(String(job.status))) return null;
     const update: Record<string, any> = { attempt: next(job), status: 'running', requestedAt: now };
     if (job.phase !== 'seeds') update.runMode = 'retryFailed';
-    return { update, deleteFields: [...LEASE_FIELDS, 'pauseReason', 'resumeAfter', 'errorMessage'] };
+    // retryBase：新的一輪重試由背景函式重新記錄起點
+    return { update, deleteFields: [...LEASE_FIELDS, 'pauseReason', 'resumeAfter', 'errorMessage', 'retryBase'] };
 }
 
 /** 存檔完成後進入例句階段：先寫 seedQueue 並切換階段（之後才刪 results，O-D） */

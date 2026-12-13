@@ -30,7 +30,7 @@ import { displayShadowingMastery } from '../utils/shadowingMastery';
 import { markSentencesExtracted } from '../utils/batchSavePlan';
 import { getLearnerLevel } from '../utils/learnerLevel';
 import { jobBannerText, type ExtractJob } from '../utils/extractJobState';
-import { startBatchExtract, subscribeExtractJob } from '../services/extractBatch';
+import { startBatchExtract, subscribeExtractJob, cancelBatchExtract } from '../services/extractBatch';
 import BatchExtractResultView from './BatchExtractResultView';
 
 // 集體萃取的測試模式（只設在預覽網站，D9）：練習中的句子也算
@@ -220,7 +220,9 @@ export default function MaterialDetailView({ materialId, onBack }: { materialId:
     const practicingIndices = activeIndices.filter(i => !isSentenceCompleted(material.sentences[i]));
     // 集體萃取的對象：未刪除、已完成（測試模式含練習中）、還沒萃取
     const batchCandidates = activeIndices.filter(i => material.sentences[i].extracted !== true && (BATCH_TEST_ANY_SENTENCE || isSentenceCompleted(material.sentences[i])));
-    const batchJobActive = !!batchJob && ['running', 'paused', 'abandoning'].includes(String(batchJob.status));
+    // 工作進行中（萃取階段）：只停用這一批會處理的句子的單句萃取
+    const batchJobActive = !!batchJob && batchJob.phase !== 'seeds' && ['running', 'paused', 'abandoning'].includes(String(batchJob.status));
+    const batchCandidateSet = new Set(batchCandidates);
     const handleStartBatch = async () => {
         setBatchConfirm(false);
         setBatchStarting(true);
@@ -659,6 +661,9 @@ export default function MaterialDetailView({ materialId, onBack }: { materialId:
                             {batchJob.phase !== 'seeds' && ['done', 'error', 'cancelled'].includes(String(batchJob.status)) && (
                                 <Button size="sm" variant="secondary" onClick={() => setShowBatchResult(true)}>查看結果</Button>
                             )}
+                            {['running', 'paused'].includes(String(batchJob.status)) && (
+                                <Button size="sm" variant="ghost" onClick={() => { void cancelBatchExtract(material.id).catch(() => {}); }}>停止</Button>
+                            )}
                         </div>
                     ) : batchCandidates.length > 0 && (
                         <div className="mt-3">
@@ -756,7 +761,7 @@ export default function MaterialDetailView({ materialId, onBack }: { materialId:
                                                     variant="ghost"
                                                     size="sm"
                                                     onClick={() => handleExtract(i)}
-                                                    disabled={extractingIndex !== null || batchJobActive}
+                                                    disabled={extractingIndex !== null || (batchJobActive && batchCandidateSet.has(i))}
                                                     title={s.extracted ? '已萃取過，可重新萃取（與既有句型重複的會自動略過）' : undefined}
                                                     icon={extractingIndex === i ? <Loader2 size={15} className="animate-spin" aria-hidden="true" /> : <Sparkles size={15} aria-hidden="true" />}
                                                     className="text-gold! hover:bg-gold/10!"

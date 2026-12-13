@@ -77,6 +77,19 @@ export async function saveBatchResults(p: {
             const x = d.data() as any;
             return { id: d.id, text: String(x.text || '').slice(0, 300), meaningZh: String(x.meaningZh || '').slice(0, 500), category: x.category, primaryCategory: x.primaryCategory };
         });
+        // 之前幾次「存入」已排好計畫、但還沒寫進句型庫的新句型，也要當成既有句型比對
+        const existingIds = new Set(existing.map(e => e.id));
+        for (const r of p.results) {
+            if (r.data.jobId !== jobId || !r.data.plan || r.data.saved) continue;
+            for (const e of r.data.plan.entries) {
+                if (e.relation === 'duplicate') continue;
+                const id = batchPatternId(jobId, r.id, e.candidateIndex);
+                const c = (r.data.patterns || [])[e.candidateIndex];
+                if (!c || existingIds.has(id)) continue;
+                existingIds.add(id);
+                existing.push({ id, text: String(c.text || '').slice(0, 300), meaningZh: String(c.meaningZh || '').slice(0, 500), category: c.category, primaryCategory: c.primaryCategory });
+            }
+        }
         for (let i = 0; i < needPlan.length; i += CLASSIFY_SENTENCES_PER_BATCH) {
             const group = needPlan.slice(i, i + CLASSIFY_SENTENCES_PER_BATCH).map(r => ({ sentenceId: r.id, candidates: r.data.patterns || [], selected: selectedOf(r) }));
             const flat = group.flatMap(g => g.selected.map(ci => g.candidates[ci]));

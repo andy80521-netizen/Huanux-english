@@ -91,6 +91,11 @@ export function createFreeScheduler(opts: { limits: FreeModelLimit[]; dailyShare
         usage(): DailyUsage {
             return structuredClone(usage);
         },
+        /** 以資料庫的最新總量（含其他工作的用量）取代記憶體裡的總量；newDay＝跨過太平洋午夜，清掉「今天已用完」的標記 */
+        absorb(totals: DailyUsage, newDay = false) {
+            for (const l of limits) usage[l.id] = { req: totals[l.id]?.req ?? 0, tok: totals[l.id]?.tok ?? 0 };
+            if (newDay) dayOut.clear();
+        },
     };
 }
 export type FreeScheduler = ReturnType<typeof createFreeScheduler>;

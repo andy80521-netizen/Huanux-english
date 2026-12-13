@@ -63,7 +63,9 @@ const BatchExtractResultView: React.FC<{ materialId: string; job: ExtractJob; on
 
     const ok = useMemo(() => (results || []).filter(r => r.data.state === 'ok' && !r.data.saved), [results]);
     const failed = useMemo(() => (results || []).filter(r => r.data.state === 'failed'), [results]);
-    const totalChecked = [...selected.values()].reduce((a, s) => a + s.size, 0);
+    const totalChecked = ok.reduce((a, r) => a + (selected.get(r.id)?.size || 0), 0);
+    const [confirmEmpty, setConfirmEmpty] = useState(false);
+    const canRetry = failed.length > 0 || job.status === 'error' || job.status === 'cancelled';
     const sentenceOf = (id: string) => sentences.find(s => s?.id === id);
 
     const toggle = (sid: string, i: number) => setSelected(prev => {
@@ -121,7 +123,7 @@ const BatchExtractResultView: React.FC<{ materialId: string; job: ExtractJob; on
 
     return (
         <div className="fixed inset-0 z-90 flex flex-col bg-ground" role="dialog" aria-modal="true" aria-labelledby="batch-result-title">
-            <header className="flex items-center justify-between gap-3 border-b border-line px-5 py-4">
+            <header className="flex items-center justify-between gap-3 border-b border-line px-5 pb-4 pt-[max(1rem,env(safe-area-inset-top))]">
                 <div className="min-w-0">
                     <h2 id="batch-result-title" className="text-lg font-semibold text-ink">集體萃取結果</h2>
                     <p className="mt-0.5 text-[12px] text-muted">
@@ -130,7 +132,7 @@ const BatchExtractResultView: React.FC<{ materialId: string; job: ExtractJob; on
                         {calls ? `・模型呼叫 ${calls}` : ''}
                     </p>
                 </div>
-                <IconButton aria-label="關閉" onClick={onClose}><X size={20} aria-hidden="true" /></IconButton>
+                <IconButton aria-label="關閉" onClick={onClose} disabled={!!saving}><X size={20} aria-hidden="true" /></IconButton>
             </header>
 
             <div className="flex-1 overflow-y-auto px-5 py-4">
@@ -204,6 +206,12 @@ const BatchExtractResultView: React.FC<{ materialId: string; job: ExtractJob; on
                                 <Button size="sm" variant="secondary" className="mt-3" onClick={handleRetry}>重試失敗的句子</Button>
                             </section>
                         )}
+                        {failed.length === 0 && canRetry && (
+                            <div className="mt-6">
+                                <p className="mb-2 text-[13px] text-muted">{job.errorMessage || (job.status === 'cancelled' ? '集體萃取已停止，還沒處理的句子可以接著做' : '')}</p>
+                                <Button size="sm" variant="secondary" onClick={handleRetry}>重試</Button>
+                            </div>
+                        )}
                     </>
                 )}
                 {error && <p className="mt-4 rounded-xl bg-danger/10 px-3 py-2 text-[13px] text-danger" role="alert">{error}</p>}
@@ -213,13 +221,22 @@ const BatchExtractResultView: React.FC<{ materialId: string; job: ExtractJob; on
             <footer className="flex items-center justify-between gap-3 border-t border-line px-5 py-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
                 <Button variant="ghost" onClick={() => setConfirmAbandon(true)} disabled={!!saving}>放棄</Button>
                 <Button
-                    onClick={handleSave}
+                    onClick={() => (totalChecked === 0 ? setConfirmEmpty(true) : handleSave())}
                     disabled={!results || !!saving || ok.length === 0}
                     icon={saving ? <Loader2 size={16} className="animate-spin" aria-hidden="true" /> : undefined}
                 >
                     {saving ? `存入中 ${saving.done}/${saving.total}` : `存入（${totalChecked} 個句型）`}
                 </Button>
             </footer>
+
+            <ConfirmDialog
+                isOpen={confirmEmpty}
+                title="沒有勾選任何句型"
+                message="這些句子會標成「已萃取」，下次集體萃取不會再處理。確定要存入嗎？"
+                confirmText="存入"
+                onConfirm={() => { setConfirmEmpty(false); void handleSave(); }}
+                onCancel={() => setConfirmEmpty(false)}
+            />
 
             <ConfirmDialog
                 isOpen={confirmAbandon}

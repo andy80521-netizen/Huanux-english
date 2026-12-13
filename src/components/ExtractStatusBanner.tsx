@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, Loader2, PauseCircle } from 'lucide-react';
 import { jobBannerText, resumeUpdate } from '../utils/extractJobState';
 import {
-    deleteBatchResults, finishCleanup, resumeBatchExtract, retryFailedBatchExtract, subscribeExtractJobs, abandonBatchExtract,
+    deleteBatchResults, finishCleanup, resumeBatchExtract, retryFailedBatchExtract, subscribeExtractJobs, abandonBatchExtract, cancelBatchExtract,
     type ExtractJobWithId,
 } from '../services/extractBatch';
 import BatchExtractResultView from './BatchExtractResultView';
@@ -13,6 +13,8 @@ import BatchExtractResultView from './BatchExtractResultView';
 
 const btn = 'shrink-0 rounded-full px-2.5 py-1 text-[12px] font-medium transition-colors hover:bg-line disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-accent';
 const TICK_MS = 30_000;
+/** 每份教材每次打開 App 最多自動續接幾次（背景一直沒反應時改成顯示「繼續」，避免一直重複派工） */
+const MAX_AUTO_RESUME = 3;
 
 const ExtractStatusBanner: React.FC<{ uid?: string }> = ({ uid }) => {
     const [jobs, setJobs] = useState<ExtractJobWithId[]>([]);
@@ -21,6 +23,7 @@ const ExtractStatusBanner: React.FC<{ uid?: string }> = ({ uid }) => {
     const [errors, setErrors] = useState<Record<string, string>>({});
     const [viewing, setViewing] = useState<string | null>(null);
     const tried = useRef(new Set<string>());   // 每個（教材＋attempt＋狀態）只自動處理一次
+    const autoCount = useRef(new Map<string, number>());
 
     useEffect(() => {
         if (!uid) { setJobs([]); return; }
@@ -41,8 +44,9 @@ const ExtractStatusBanner: React.FC<{ uid?: string }> = ({ uid }) => {
             if (j.status === 'abandoning') {
                 tried.current.add(key);
                 void deleteBatchResults(j.materialId).then(() => finishCleanup(j.materialId)).catch(() => {});
-            } else if (resumeUpdate(j, now)) {
+            } else if (resumeUpdate(j, now) && (autoCount.current.get(j.materialId) || 0) < MAX_AUTO_RESUME) {
                 tried.current.add(key);
+                autoCount.current.set(j.materialId, (autoCount.current.get(j.materialId) || 0) + 1);
                 void resumeBatchExtract(j.materialId).catch(() => {});
             }
         }
@@ -84,6 +88,9 @@ const ExtractStatusBanner: React.FC<{ uid?: string }> = ({ uid }) => {
                             )}
                             {canResume && (
                                 <button type="button" className={btn} disabled={!!busy[id]} onClick={() => run(id, () => resumeBatchExtract(id))}>繼續</button>
+                            )}
+                            {(j.status === 'running' || j.status === 'paused') && (
+                                <button type="button" className={btn} disabled={!!busy[id]} onClick={() => run(id, () => cancelBatchExtract(id))}>停止</button>
                             )}
                             {errors[id] && <span className="basis-full text-[12px] text-danger">{errors[id]}</span>}
                         </div>

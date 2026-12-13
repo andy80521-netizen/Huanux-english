@@ -1,7 +1,7 @@
 // 集體萃取的背景流程（docs/plans/batch-extract.md「設計」定案版）
 // 一棒最多約 13 分鐘：認領租約 → 讀教材挑句子 → 免費模型處理池（萃取＋審核）→ 單一寫入者批次寫入 → 完成／交棒／暫停
 // 例句階段（phase: 'seeds'）：替存入的新句型補示範例句
-import type { TxApiFull } from './firestoreRest';
+import { FirestoreRestError, type TxApiFull } from './firestoreRest';
 import type { FreeCallError, FreeCallResult, FreeModelId } from './freeModels';
 import { createFreeScheduler, nextPacificMidnight, pacificDateKey, type DailyUsage, type FreeModelLimit, type FreeScheduler } from './freeScheduler';
 import { buildExtractFromSentencePrompt, buildRegenerateSeedsPrompt, buildReviewExtractionPrompt, cleanAndParseJSON } from './prompts';
@@ -121,19 +121,22 @@ async function runPool<I>(opts: {
             }
             scheduler.record(pick.model, est);
             inFlight++;
-            let res: FreeCallResult;
             try {
-                res = await deps.callModel(pick.model, p.prompt, { temperature: p.temperature, reasoningEffort: p.reasoningEffort, timeoutMs: AI_TIMEOUT_MS });
-            } catch {
-                res = { ok: false, kind: 'other', message: 'call failed' };
+                let res: FreeCallResult;
+                try {
+                    res = await deps.callModel(pick.model, p.prompt, { temperature: p.temperature, reasoningEffort: p.reasoningEffort, timeoutMs: AI_TIMEOUT_MS });
+                } catch {
+                    res = { ok: false, kind: 'other', message: 'call failed' };
+                }
+                if (isErr(res) && res.kind === 'rateMinute') scheduler.rateMinute(pick.model, res.retryAfterMs);
+                if (isErr(res) && res.kind === 'rateDay') scheduler.rateDay(pick.model);
+                const next = await opts.handle(item, pick.model, res);
+                if (next === 'requeueFront') queue.unshift(item);
+                else if (next === 'requeueBack') queue.push(item);
             } finally {
+                // 放回佇列之後才減少進行中數量：避免閒置的工作者在空檔看到「佇列空、沒有進行中」而提早結束
                 inFlight--;
             }
-            if (isErr(res) && res.kind === 'rateMinute') scheduler.rateMinute(pick.model, res.retryAfterMs);
-            if (isErr(res) && res.kind === 'rateDay') scheduler.rateDay(pick.model);
-            const next = await opts.handle(item, pick.model, res);
-            if (next === 'requeueFront') queue.unshift(item);
-            else if (next === 'requeueBack') queue.push(item);
             await opts.afterEach();
         }
     };
@@ -166,7 +169,9 @@ export async function runExtractBatchLeg(deps: BatchDeps, input: BatchInput): Pr
     const resultsPath = `${jobPath}/results`;
     const materialPath = `${base}/materials/${materialId}`;
     const start = deps.now();
-    const usagePath = `${base}/extractUsage/${pacificDateKey(start)}`;
+    const usagePathFor = (ms: number) => `${base}/extractUsage/${pacificDateKey(ms)}`;
+    let dayKey = pacificDateKey(start);
+    const usagePath = usagePathFor(start);
     const leaseId = deps.newId();
 
     const ownedBy = (j: Record<string, any> | null) =>
@@ -181,29 +186,86 @@ export async function runExtractBatchLeg(deps: BatchDeps, input: BatchInput): Pr
         t.update(jobPath, {
             leaseId, leaseUntil: deps.now() + LEASE_MS, heartbeatAt: deps.now(), leg: (Number(j.leg) || 0) + 1,
             ...(typeof j.startedAt === 'number' ? {} : { startedAt: deps.now() }),
+            // 重試失敗句：記下這一輪重試從哪個 attempt 開始，續接（attempt + 1）後仍不重做這一輪已失敗的句子
+            ...(j.runMode === 'retryFailed' && typeof j.retryBase !== 'number' ? { retryBase: attempt } : {}),
         });
         return { kind: 'claimed' as const, job: j, usage: (usage || {}) as DailyUsage };
     });
     if (claim.kind !== 'claimed') { log(`未認領：${claim.kind}`); return claim.kind; }
     const job = claim.job;
+    if (job.runMode === 'retryFailed' && typeof job.retryBase !== 'number') job.retryBase = attempt;
     const level = normalizeLearnerLevel(job.level);
     const jobId = String(job.jobId || '');
     const scheduler = createFreeScheduler({ limits: input.limits, dailyShare: input.dailyShare, usedToday: claim.usage, now: deps.now });
+    // 每日用量：和其他工作共用同一份文件。寫入時重讀最新總量、只加上自己的增量（不覆蓋別人的），寫完把總量同步回排程
+    let usageSynced: DailyUsage = scheduler.usage();
+    let usageDisabled = false;   // 規則擋住用量文件時：這棒不再寫用量（不讓整筆寫入一起失敗）
+    const addUsage = (a: DailyUsage, b: DailyUsage, sign = 1): DailyUsage => {
+        const out: DailyUsage = {};
+        for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) {
+            out[k] = { req: (a[k]?.req || 0) + sign * (b[k]?.req || 0), tok: (a[k]?.tok || 0) + sign * (b[k]?.tok || 0) };
+        }
+        return out;
+    };
+    /** 在交易內呼叫：讀用量文件（帶前置條件）→ 整份寫回「最新總量＋自己的增量」；回傳寫入後的處理（交易成功才呼叫） */
+    const writeUsage = async (t: TxApiFull): Promise<() => void> => {
+        if (usageDisabled) return () => {};
+        const nowKey = pacificDateKey(deps.now());
+        const snapshot = scheduler.usage();
+        const delta = addUsage(snapshot, usageSynced, -1);
+        if (nowKey !== dayKey) {
+            // 跨過太平洋午夜：增量算到前一天，新的一天從資料庫重新開始
+            const oldPath = `${base}/extractUsage/${dayKey}`;
+            const old = ((await t.get(oldPath)) || {}) as DailyUsage;
+            t.replace(oldPath, addUsage(old, delta));
+            const fresh = ((await t.get(usagePathFor(deps.now()))) || {}) as DailyUsage;
+            return () => {
+                dayKey = nowKey;
+                usageSynced = fresh;
+                scheduler.absorb(fresh, true);
+            };
+        }
+        const path = usagePathFor(deps.now());
+        const stored = ((await t.get(path)) || {}) as DailyUsage;
+        const merged = addUsage(stored, delta);
+        t.replace(path, merged);
+        return () => {
+            const during = addUsage(scheduler.usage(), snapshot, -1);   // 寫入期間又用掉的
+            usageSynced = merged;
+            scheduler.absorb(addUsage(merged, during));
+        };
+    };
     const deadline = Math.min(start + LEG_SOFT_DEADLINE_MS, input.tokenExpiresAt - TOKEN_SAFETY_MS);
 
     const release = ['leaseId', 'leaseUntil'];
-    /** 確認仍是擁有者才寫入；不是 → false */
-    const guarded = (write: (t: TxApiFull, j: Record<string, any>) => void | Promise<void>) =>
-        deps.tx(async (t) => {
-            const j = await t.get(jobPath);
-            if (!ownedBy(j)) return false;
-            await write(t, j as Record<string, any>);
-            return true;
-        });
+    /** 確認仍是擁有者才寫入（同一筆寫入一併更新每日用量）；不是 → false */
+    const guarded = async (write: (t: TxApiFull, j: Record<string, any>) => void | Promise<void>): Promise<boolean> => {
+        const attemptWrite = async () => {
+            let after: () => void = () => {};
+            const ok = await deps.tx(async (t) => {
+                const j = await t.get(jobPath);
+                if (!ownedBy(j)) return false;
+                await write(t, j as Record<string, any>);
+                after = await writeUsage(t);
+                return true;
+            });
+            if (ok) after();
+            return ok;
+        };
+        try {
+            return await attemptWrite();
+        } catch (e) {
+            if (e instanceof FirestoreRestError && e.status === 403 && !usageDisabled) {
+                usageDisabled = true;
+                log('每日用量文件無法寫入（規則？），這棒不再記錄用量');
+                return attemptWrite();
+            }
+            throw e;
+        }
+    };
     const fail = async (message: string): Promise<BatchOutcome> => {
         const ok = await guarded((t) => {
             t.update(jobPath, { status: 'error', errorMessage: message.slice(0, 300), heartbeatAt: deps.now() }, release);
-            t.set(usagePath, scheduler.usage());
         }).catch(() => false);
         return ok ? 'error' : 'lost';
     };
@@ -211,7 +273,6 @@ export async function runExtractBatchLeg(deps: BatchDeps, input: BatchInput): Pr
         const extra = reason === 'freeQuota' ? { resumeAfter: nextPacificMidnight(deps.now()) } : {};
         const ok = await guarded((t) => {
             t.update(jobPath, { status: 'paused', pauseReason: reason, heartbeatAt: deps.now(), ...extra }, release);
-            t.set(usagePath, scheduler.usage());
         }).catch(() => false);
         log(`暫停：${reason}`);
         return ok ? 'paused' : 'lost';
@@ -221,7 +282,6 @@ export async function runExtractBatchLeg(deps: BatchDeps, input: BatchInput): Pr
         if (input.tokenExpiresAt - deps.now() < LEG_SOFT_DEADLINE_MS + AI_TIMEOUT_MS + TOKEN_SAFETY_MS) return pause('token');
         const released = await guarded((t) => {
             t.update(jobPath, { heartbeatAt: deps.now() }, release);
-            t.set(usagePath, scheduler.usage());
         }).catch(() => false);
         if (!released) return 'lost';
         const ok = await deps.dispatchNext({ materialId, attempt }).catch(() => false);
@@ -256,7 +316,7 @@ export async function runExtractBatchLeg(deps: BatchDeps, input: BatchInput): Pr
             const r = state.get(sid);
             if (!r) return false;
             if (r.state === 'ok') return true;
-            if (r.state === 'failed') return runMode === 'resume' || r.attempt === attempt;
+            if (r.state === 'failed') return runMode === 'resume' || r.attempt >= Number(job.retryBase ?? attempt);
             return false;
         };
         const sentences: any[] = Array.isArray(material.sentences) ? material.sentences : [];
@@ -276,23 +336,34 @@ export async function runExtractBatchLeg(deps: BatchDeps, input: BatchInput): Pr
 
         const pending: { id: string; data: Record<string, any> }[] = [];
         let lost = false;
+        let writeFailed = false;
         let progressThisLeg = 0;
         let lastFlush = deps.now();
         let flushing: Promise<void> = Promise.resolve();
         const modelCalls: Record<string, number> = { ...(job.modelCalls || {}) };
         const stats = { rate429: Number(job.stats?.rate429) || 0, timeouts: Number(job.stats?.timeouts) || 0, retries: Number(job.stats?.retries) || 0 };
 
+        let flushErrors = 0;
         const doFlush = async () => {
             while (pending.length > 0 && !lost) {
-                const chunk = pending.slice(0, MAX_COMMIT_WRITES - 2);
-                const ok = await guarded((t) => {
+                const chunk = pending.slice(0, MAX_COMMIT_WRITES - 4);
+                let ok: boolean;
+                try {
+                    ok = await guarded((t) => {
                     for (const r of chunk) t.replace(`${resultsPath}/${r.id}`, r.data);
                     t.update(jobPath, {
                         done: okCount, failed: failedCount, total, modelCalls, stats,
                         heartbeatAt: deps.now(), leaseUntil: deps.now() + LEASE_MS,
                     });
-                    t.set(usagePath, scheduler.usage());
-                });
+                    });
+                } catch {
+                    // 暫時性錯誤（網路、5xx、衝突用完）：結果留在佇列，下次再寫；連續 3 次失敗才停止這棒
+                    flushErrors++;
+                    log(`寫入失敗（第 ${flushErrors} 次）`);
+                    if (flushErrors >= 3) { writeFailed = true; lost = true; }
+                    break;
+                }
+                flushErrors = 0;
                 if (!ok) { lost = true; break; }
                 pending.splice(0, chunk.length);
             }
@@ -300,7 +371,7 @@ export async function runExtractBatchLeg(deps: BatchDeps, input: BatchInput): Pr
         };
         const flush = (force = false) => {
             if (!force && (pending.length === 0 || deps.now() - lastFlush < FLUSH_INTERVAL_MS)) return flushing;
-            flushing = flushing.then(doFlush);
+            flushing = flushing.then(doFlush, doFlush);
             return flushing;
         };
         const finish = (item: ExtractItem, data: Record<string, any>) => {
@@ -382,13 +453,13 @@ export async function runExtractBatchLeg(deps: BatchDeps, input: BatchInput): Pr
             afterEach: () => flush(),
         });
         await flush(true);
+        if (writeFailed) return fail('寫入結果一直失敗（網路或權限），請稍後按「重試」');
         if (lost || outcome === 'lost') throw new LostOwnership();
 
         if (outcome === 'empty') {
             const ok = await guarded((t, j) => {
                 const startedAt = typeof j.startedAt === 'number' ? j.startedAt : start;
                 t.update(jobPath, { status: 'done', finishedAt: deps.now(), elapsedMs: deps.now() - startedAt, done: okCount, failed: failedCount, total, heartbeatAt: deps.now() }, release);
-                t.set(usagePath, scheduler.usage());
             });
             if (!ok) throw new LostOwnership();
             log(`完成：成功 ${okCount}、失敗 ${failedCount}`);
@@ -408,14 +479,23 @@ export async function runExtractBatchLeg(deps: BatchDeps, input: BatchInput): Pr
         const skipped: string[] = Array.isArray(job.seedSkipped) ? [...job.seedSkipped] : [];
         interface SeedItem { id: string; fails: number; prompt: string; existing: { en: string; zh: string }[] }
 
-        const markDone = async (id: string, write?: (t: TxApiFull) => Promise<void>) => {
-            doneIds.add(id);
-            const ok = await guarded(async (t) => {
-                if (write) await write(t);
-                t.update(jobPath, { seedDone: doneIds.size, seedDoneIds: [...doneIds], seedSkipped: skipped, heartbeatAt: deps.now(), leaseUntil: deps.now() + LEASE_MS });
-                t.set(usagePath, scheduler.usage());
+        // 例句完成的檢查點：一次只寫一筆（避免多個工作者同時改工作文件互相衝突），寫入成功後才算完成
+        let chain: Promise<void> = Promise.resolve();
+        const markDone = (id: string, write?: (t: TxApiFull) => Promise<void>) => {
+            chain = chain.then(async () => {
+                if (lost) return;
+                const ids = [...doneIds, id];
+                try {
+                    const ok = await guarded(async (t) => {
+                        if (write) await write(t);
+                        t.update(jobPath, { seedDone: ids.length, seedDoneIds: ids, seedSkipped: skipped, heartbeatAt: deps.now(), leaseUntil: deps.now() + LEASE_MS });
+                    });
+                    if (ok) doneIds.add(id); else lost = true;
+                } catch {
+                    log('例句寫入失敗，這個句型下一棒再試');
+                }
             });
-            if (!ok) lost = true;
+            return chain;
         };
 
         const queue: SeedItem[] = [];
@@ -459,17 +539,20 @@ export async function runExtractBatchLeg(deps: BatchDeps, input: BatchInput): Pr
             },
             afterEach: async () => {},
         });
+        await chain;
         if (lost || outcome === 'lost') throw new LostOwnership();
+        if (outcome === 'empty' && queueIds.some(id => !doneIds.has(id))) return fail('有些示範例句寫入失敗，請按「重試」');
 
         if (outcome === 'empty') {
-            // 清理殘留結果（每筆 commit 最多 MAX_COMMIT_WRITES - 1 筆刪除，並確認仍擁有工作），最後刪工作文件
+            // 清理殘留結果（確認仍擁有工作），最後刪工作文件
             const leftovers = await deps.listResults(resultsPath);
-            for (let i = 0; i < leftovers.length; i += MAX_COMMIT_WRITES - 1) {
-                const chunk = leftovers.slice(i, i + MAX_COMMIT_WRITES - 1);
+            // 每筆寫入另含工作文件與每日用量（跨日時再多兩筆），所以留 4 筆的空間
+            for (let i = 0; i < leftovers.length; i += MAX_COMMIT_WRITES - 4) {
+                const chunk = leftovers.slice(i, i + MAX_COMMIT_WRITES - 4);
                 const ok = await guarded((t) => { for (const r of chunk) t.delete(`${resultsPath}/${r.id}`); t.update(jobPath, { heartbeatAt: deps.now(), leaseUntil: deps.now() + LEASE_MS }); });
                 if (!ok) throw new LostOwnership();
             }
-            const ok = await guarded((t) => { t.delete(jobPath); t.set(usagePath, scheduler.usage()); });
+            const ok = await guarded((t) => { t.delete(jobPath); });
             if (!ok) throw new LostOwnership();
             log(`例句完成：${doneIds.size} 個句型，略過 ${skipped.length}`);
             return 'seedsDone';
