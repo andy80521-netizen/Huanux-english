@@ -56,7 +56,7 @@
 - `cancelled`：使用者在執行中按「停止」產生；之後可「重試失敗的句子」（沒結果的句子會做）或「放棄」
 - **兩個階段共用同一套狀態**（O-A）：萃取階段 `phase: 'extract'`；存檔後進入 `phase: 'seeds'`，狀態一樣用 `running`／`paused`／`error`。續接、暫停、心跳逾時、租約全部沿用，**續接保留 `phase`**；後端依 `phase` 分流。「整棒沒進度」在例句階段改看 `seedDone` 有沒有增加。例句階段期間同一份教材不能開新一批（畫面說明「示範例句產生中，完成後才能再集體萃取」）
 - `abandoning` 的清理由 `ExtractStatusBanner`（App 打開時）接手繼續刪，刪完才允許開新一批（O-20）
-- 工作文件欄位：`jobId`、`runMode`、`status`（`running`／`paused`／`done`／`error`／`cancelled`／`abandoning`）、`phase`（`'extract'`｜`'seeds'`）、`pauseReason`、`resumeAfter`、`seedQueue`、`seedDone`、`attempt`、`level`（開頭讀一次）、`materialTitle`、`createdAt`、`requestedAt`、`leaseId`、`leaseUntil`、`leg`、`heartbeatAt`、`done`、`failed`、`paidCalls`、統計（見第 4 節）、`errorMessage`
+- 工作文件欄位：`jobId`、`runMode`、`status`（`running`／`paused`／`done`／`error`／`cancelled`／`abandoning`）、`phase`（`'extract'`｜`'seeds'`）、`pauseReason`、`resumeAfter`、`seedQueue`、`seedDone`、`attempt`、`level`（開頭讀一次）、`materialTitle`、`createdAt`、`requestedAt`、`leaseId`、`leaseUntil`、`leg`、`heartbeatAt`、`done`、`failed`、各模型呼叫數、統計（見第 4 節）、`errorMessage`
 - **不放句子快照**：後端自己讀教材挑句子
 
 ### 2. 開始（前端）
