@@ -46,7 +46,7 @@ export default function LanguageModelPracticeView({ pattern, groupIndex, onBack 
     const [inputText, setInputText] = useState('');
     // 集體萃取存入的新句型：示範例句在背景產生（docs/plans/batch-extract.md 第 7 節）
     const seedQueue = useSeedQueue();
-    const seedsPending = seedQueue.has(pattern.id) && (pattern.seedExamples?.length || 0) < 5;
+    const seedsPending = !!pattern?.id && seedQueue.has(pattern.id) && (pattern.seedExamples?.length || 0) < 5;
     const [isChecking, setIsChecking] = useState(false);
     const [errorMsg, setErrorMsg] = useState<string | null>(null);
     const [checkResult, setCheckResult] = useState<CheckResult | null>(null);

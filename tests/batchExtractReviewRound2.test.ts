@@ -28,3 +28,11 @@ describe('審查第 2 輪', () => {
     expect(s).toMatch(/!willSave\.has\(r\.id\)\) continue;/);
   });
 });
+
+describe('審查第 4 輪', () => {
+  it('句型詳情一開始 pattern 是 null：計算「示範例句產生中」不可直接讀 pattern.id（Gemini 🔴）', () => {
+    for (const f of ['src/components/LanguageModelDetailView.tsx', 'src/components/LanguageModelPracticeView.tsx']) {
+      expect(read(f)).toMatch(/const seedsPending = !!pattern\?\.id && seedQueue\.has\(pattern\.id\)/);
+    }
+  });
+});

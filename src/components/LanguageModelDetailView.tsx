@@ -30,7 +30,7 @@ export default function LanguageModelDetailView({ patternId, onBack }: { pattern
     const [regenerating, setRegenerating] = useState(false);
     // 集體萃取存入的新句型：示範例句在背景產生（docs/plans/batch-extract.md 第 7 節）
     const seedQueue = useSeedQueue();
-    const seedsPending = seedQueue.has(pattern.id) && (pattern.seedExamples?.length || 0) < 5;
+    const seedsPending = !!pattern?.id && seedQueue.has(pattern.id) && (pattern.seedExamples?.length || 0) < 5;
     const [regenerateError, setRegenerateError] = useState<string | null>(null);
     const [showRegenerateConfirm, setShowRegenerateConfirm] = useState(false);
     const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
