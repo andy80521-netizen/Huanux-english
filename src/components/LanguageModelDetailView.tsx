@@ -18,6 +18,7 @@ import { deletePattern } from '../services/patternDelete';
 import { getSydneyDateString } from '../utils/sydneyTime';
 import { canComposeSentences, findCollocationUsages, CollocationUsage } from '../utils/collocationUse';
 import { loadAllPatterns } from '../services/collocations';
+import { useSeedQueue } from '../services/extractBatch';
 
 const toPattern = (snapshot: DocumentSnapshot): LanguagePattern =>
     ({ id: snapshot.id, ...snapshot.data() } as LanguagePattern);
@@ -27,6 +28,9 @@ export default function LanguageModelDetailView({ patternId, onBack }: { pattern
     const [showGroupSelection, setShowGroupSelection] = useState(false);
     const [selectedGroupIndex, setSelectedGroupIndex] = useState<number | null>(null);
     const [regenerating, setRegenerating] = useState(false);
+    // 集體萃取存入的新句型：示範例句在背景產生（docs/plans/batch-extract.md 第 7 節）
+    const seedQueue = useSeedQueue();
+    const seedsPending = !!pattern?.id && seedQueue.has(pattern.id) && (pattern.seedExamples?.length || 0) < 5;
     const [regenerateError, setRegenerateError] = useState<string | null>(null);
     const [showRegenerateConfirm, setShowRegenerateConfirm] = useState(false);
     const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
@@ -367,6 +371,7 @@ export default function LanguageModelDetailView({ patternId, onBack }: { pattern
                             </Button>
                         </div>
                         {regenerateError && <div className="mt-2">{errorBox(regenerateError)}</div>}
+                        {seedsPending && <p className="pb-2 text-[13px] text-muted" role="status">示範例句產生中，完成後會自動出現</p>}
                         {pattern.seedExamples && pattern.seedExamples.length > 0 ? (
                             <ul className="mt-1 flex flex-col">
                                 {pattern.seedExamples.map((ex, idx) => (
@@ -377,7 +382,7 @@ export default function LanguageModelDetailView({ patternId, onBack }: { pattern
                                 ))}
                             </ul>
                         ) : (
-                            <p className="py-4 text-center text-sm text-muted">目前沒有示範例句，可以按「重新產生」建立</p>
+                            <p className="py-4 text-center text-sm text-muted">{seedsPending ? '示範例句產生中…' : '目前沒有示範例句，可以按「重新產生」建立'}</p>
                         )}
                     </section>
 

@@ -11,6 +11,7 @@ import ProgressBar from './ui/ProgressBar';
 import { materialProgress } from '../utils/materialProgress';
 import { deleteMaterialSightings } from '../services/sightings';
 import { deleteMaterialWithAnalyses } from '../services/sentenceAnalysis';
+import { abandonBatchExtract } from '../services/extractBatch';
 
 export default function MaterialListView({ onAddClick, onMaterialClick }: { onAddClick: () => void, onMaterialClick: (m: Material) => void }) {
     const [materials, setMaterials] = useState<Material[]>([]);
@@ -65,6 +66,13 @@ export default function MaterialListView({ onAddClick, onMaterialClick }: { onAd
 
             // 教材已刪除：之後的清理失敗只提示，不說「刪除失敗」（docs/plans/review-fixes-50-51.md #10）
             let cleanupFailed = false;
+            // 集體萃取：一併放棄（刪除結果與工作文件，後端下次確認時就停）
+            try {
+                await abandonBatchExtract(deleteModal.materialId);
+            } catch (batchErr) {
+                console.error("Batch extract cleanup error:", batchErr);
+                cleanupFailed = true;
+            }
             // 刪除這份教材的已學句型比對結果與重逢紀錄
             try {
                 await deleteMaterialSightings(deleteModal.materialId);

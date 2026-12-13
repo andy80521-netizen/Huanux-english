@@ -215,7 +215,8 @@ export function buildLevelCheckAddon(level: LearnerLevel): string {
 - 程度不影響 natural、grammar、spelling 的判斷`;
 }
 
-function extractionRules(level: LearnerLevel): string {
+// withSeeds=false：集體萃取不寫示範例句（擁有者 2026-12-13，大幅減少 token；存入後背景產生）
+function extractionRules(level: LearnerLevel, withSeeds = true): string {
     return `■ 使用者程度
 ${EXTRACTION_LEVEL_BLOCK[level]}
 
@@ -241,8 +242,7 @@ ${EXTRACTION_LEVEL_BLOCK[level]}
 ■ 諺語的寫法（只適用 proverb）
 - 寫成公認的完整說法：教材只引用半句或用變體時，也補成標準完整說法（例如教材寫 the early bird gets the worm，text 寫 The early bird catches the worm）
 - 保留原本的時態、冠詞與用字：諺語不改成原形、不挖空、不加方括號
-- 示範例句要在不同情境裡引用或套用這句諺語
-
+${withSeeds ? '- 示範例句要在不同情境裡引用或套用這句諺語\n' : ''}
 ■ 四種分類
 - structural（結構句型）：英文裡常見、有固定功能的句型框架，學的是句子怎麼組（例如 What [someone] is about to [verb] is…、the [hottest] [day] since [year]、It's not that…, it's that…）
   · 檢驗：把空格拿掉後，剩下的固定字如果只有 the、a、is、are、in、to、has 這類基本文法字，就不是結構句型，不要萃取
@@ -260,14 +260,14 @@ ${EXTRACTION_LEVEL_BLOCK[level]}
 
 ■ 學習重點 learningPoint（必填）
 - 用一句中文說明：中文母語者在這裡容易用錯、或自己想不到的是什麼（例如「中文說『引發火災』時常直覺用 cause，母語者描述突發事件更常用 trigger 或 spark」）
-- 寫不出具體的學習重點，就代表不值得萃取，不要列出
+- 寫不出具體的學習重點，就代表不值得萃取，不要列出${withSeeds ? `
 
 ■ 示範例句 seedExamples
 - 至少 5 句，由你新寫，不可摘錄原句
-- 必須使用 text 一般化後的寫法，套在不同的情境裡（日常、職場、新聞等），讓使用者看出它能用在哪些地方`;
+- 必須使用 text 一般化後的寫法，套在不同的情境裡（日常、職場、新聞等），讓使用者看出它能用在哪些地方` : ''}`;
 }
 
-export function buildExtractFromSentencePrompt(sentenceText: string, sentenceTranslation: string, existingPatterns: string[] = [], level: LearnerLevel = 'B2'): string {
+export function buildExtractFromSentencePrompt(sentenceText: string, sentenceTranslation: string, existingPatterns: string[] = [], level: LearnerLevel = 'B2', withSeeds = true): string {
     const existingBlock = existingPatterns.length > 0
         ? `
 ■ 這句已經萃取過以下句型（使用者正在練習）：
@@ -278,7 +278,7 @@ ${existingPatterns.map(t => `- ${t}`).join('\n')}
     return `這是使用者既有的雙語分析框架（結構句型 Structural Patterns / 片語 Phrases / 語組 Collocations / 諺語 Proverbs 四分類）。
 輸入是一句英文和它的中文翻譯。請從這句話找出值得學習的句型、片語、語組、諺語，**最多 3 個**，依學習價值由高到低排列。一句話裡可能同時有一個結構句型和一個語組，都要各自拆出來；**如果沒有值得學的，就回傳空陣列 []，不要硬找**。
 
-${extractionRules(level)}
+${extractionRules(level, withSeeds)}
 ${existingBlock}
 每個項目要包含：
 - category（四選一："structural"、"phrase"、"collocation"、"proverb"）
@@ -287,8 +287,8 @@ ${existingBlock}
 - learningPoint（學習重點，見上方說明）
 - usageContext（使用時機說明）
 - primaryCategory（主要情境大類，依下方「主要情境分類」規則填寫）
-- situationTags（情緒／溝通功能標籤陣列，例如 ["劃清界線", "委婉拒絕"]）
-- seedExamples（格式 {en: string, zh: string} 陣列）
+- situationTags（情緒／溝通功能標籤陣列，例如 ["劃清界線", "委婉拒絕"]）${withSeeds ? `
+- seedExamples（格式 {en: string, zh: string} 陣列）` : ''}
 
 ${PRIMARY_CATEGORY_GUIDE}
 
@@ -301,8 +301,8 @@ ${PRIMARY_CATEGORY_GUIDE}
     "learningPoint": "中文說「引發」時常直覺用 cause，但災害、警報、反應這類突發事件，母語者更常用 trigger",
     "usageContext": "描述某件事導致災害、警報、情緒或連鎖反應發生，新聞與日常都常用",
     "primaryCategory": "...",
-    "situationTags": ["..."],
-    "seedExamples": [{"en": "...", "zh": "..."}]
+    "situationTags": ["..."]${withSeeds ? `,
+    "seedExamples": [{"en": "...", "zh": "..."}]` : ''}
   }
 ]
 

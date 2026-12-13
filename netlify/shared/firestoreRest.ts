@@ -55,6 +55,12 @@ export interface TxApi {
     delete(path: string): void;
 }
 
+/** 加上整份取代（集體萃取用）；舊的 TxApi 不變，既有實作與測試不受影響 */
+export interface TxApiFull extends TxApi {
+    /** 整份取代（不帶 updateMask，舊欄位不保留）；讀過的文件以 updateTime／不存在為前置條件，沒讀過則不帶前置條件 */
+    replace(path: string, data: Record<string, any>): void;
+}
+
 const isRetryable = (status: number, body: string) =>
     status === 409 || /ABORTED|FAILED_PRECONDITION/.test(body);
 
@@ -72,7 +78,7 @@ export class FirestoreRestError extends Error {
  */
 export async function runTransaction<T>(
     idToken: string,
-    fn: (tx: TxApi) => Promise<T>,
+    fn: (tx: TxApiFull) => Promise<T>,
     opts: { fetchImpl?: typeof fetch; maxAttempts?: number } = {},
 ): Promise<T> {
     const doFetch = opts.fetchImpl ?? fetch;
@@ -87,7 +93,7 @@ export async function runTransaction<T>(
         const { transaction } = await begin.json() as { transaction: string };
         const writes: any[] = [];
 
-        const api: TxApi = {
+        const api: TxApiFull = {
             get: async (path) => {
                 const res = await doFetch(`${FS_BASE}/${path}?transaction=${encodeURIComponent(transaction)}`, { headers });
                 if (res.status === 404) return null;
@@ -110,6 +116,9 @@ export async function runTransaction<T>(
             },
             create: (path, data) => {
                 writes.push({ update: { name: name(path), fields: toFields(data) }, currentDocument: { exists: false } });
+            },
+            replace: (path, data) => {
+                writes.push({ update: { name: name(path), fields: toFields(data) } });
             },
             delete: (path) => { writes.push({ delete: name(path) }); },
         };
@@ -149,7 +158,7 @@ export async function patchFields(idToken: string, path: string, data: Record<st
  */
 export async function runOptimistic<T>(
     idToken: string,
-    fn: (tx: TxApi) => Promise<T>,
+    fn: (tx: TxApiFull) => Promise<T>,
     opts: { fetchImpl?: typeof fetch; maxAttempts?: number } = {},
 ): Promise<T> {
     const doFetch = opts.fetchImpl ?? fetch;
@@ -167,7 +176,7 @@ export async function runOptimistic<T>(
             return t ? { updateTime: t } : { exists: false };
         };
 
-        const api: TxApi = {
+        const api: TxApiFull = {
             get: async (path) => {
                 const res = await doFetch(`${FS_BASE}/${path}`, { headers });
                 if (res.status === 404) { seen.set(path, null); return null; }
@@ -193,6 +202,10 @@ export async function runOptimistic<T>(
             },
             create: (path, data) => {
                 writes.push({ update: { name: name(path), fields: toFields(data) }, currentDocument: { exists: false } });
+            },
+            replace: (path, data) => {
+                const pre = seen.has(path) ? { currentDocument: precondition(path, {}) } : {};
+                writes.push({ update: { name: name(path), fields: toFields(data) }, ...pre });
             },
             delete: (path) => {
                 const pre = seen.get(path) ? { currentDocument: { updateTime: seen.get(path) } } : {};
@@ -240,4 +253,30 @@ async function writeOneByOne(doFetch: typeof fetch, headers: Record<string, stri
         return new FirestoreRestError(`寫入失敗 (HTTP ${res.status}) ${b.slice(0, 160)}`, res.status, b);
     }
     return 'ok';
+}
+
+/**
+ * 分頁列出一個集合的文件（集體萃取的 results 子集合）。collectionPath 例：artifacts/.../extractJobs/{id}/results
+ */
+export async function listDocuments(
+    idToken: string,
+    collectionPath: string,
+    opts: { fetchImpl?: typeof fetch; pageSize?: number } = {},
+): Promise<{ id: string; data: Record<string, any>; updateTime: string }[]> {
+    const doFetch = opts.fetchImpl ?? fetch;
+    const headers = { 'Authorization': `Bearer ${idToken}` };
+    const out: { id: string; data: Record<string, any>; updateTime: string }[] = [];
+    let pageToken = '';
+    for (let page = 0; page < 1000; page++) {
+        const q = `pageSize=${opts.pageSize ?? 300}${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`;
+        const res = await doFetch(`${FS_BASE}/${collectionPath}?${q}`, { headers });
+        if (!res.ok) { const b = await res.text(); throw new FirestoreRestError(`列出失敗 (HTTP ${res.status}) ${b.slice(0, 160)}`, res.status, b); }
+        const body = await res.json() as { documents?: { name: string; fields?: any; updateTime?: string }[]; nextPageToken?: string };
+        for (const d of body.documents || []) {
+            out.push({ id: d.name.split('/').pop() || '', data: fieldsToObject(d.fields), updateTime: d.updateTime || '' });
+        }
+        if (!body.nextPageToken) break;
+        pageToken = body.nextPageToken;
+    }
+    return out;
 }

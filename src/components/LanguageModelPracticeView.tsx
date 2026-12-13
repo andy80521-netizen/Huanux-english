@@ -16,6 +16,7 @@ import ConfirmDialog from './ConfirmDialog';
 import Button from './ui/Button';
 import IconButton from './ui/IconButton';
 import { AlertCircle } from 'lucide-react';
+import { useSeedQueue } from '../services/extractBatch';
 
 interface Props {
     pattern: LanguagePattern;
@@ -43,6 +44,9 @@ const UNLOCK_SPARKS: Array<[number, number]> = [[-48, -30], [46, -34], [-30, 40]
 
 export default function LanguageModelPracticeView({ pattern, groupIndex, onBack }: Props) {
     const [inputText, setInputText] = useState('');
+    // 集體萃取存入的新句型：示範例句在背景產生（docs/plans/batch-extract.md 第 7 節）
+    const seedQueue = useSeedQueue();
+    const seedsPending = !!pattern?.id && seedQueue.has(pattern.id) && (pattern.seedExamples?.length || 0) < 5;
     const [isChecking, setIsChecking] = useState(false);
     const [errorMsg, setErrorMsg] = useState<string | null>(null);
     const [checkResult, setCheckResult] = useState<CheckResult | null>(null);
@@ -647,6 +651,7 @@ export default function LanguageModelPracticeView({ pattern, groupIndex, onBack 
 
                             {regenerateSeedsError && <div className="pb-2">{errorBox(regenerateSeedsError)}</div>}
 
+                            {seedsPending && <p className="pb-2 text-[13px] text-muted" role="status">示範例句產生中，完成後會自動出現</p>}
                             {pattern.seedExamples && pattern.seedExamples.length > 0 ? (
                                 <ul className="flex flex-col">
                                     {pattern.seedExamples.map((ex, idx) => {
@@ -683,7 +688,7 @@ export default function LanguageModelPracticeView({ pattern, groupIndex, onBack 
                                     })}
                                 </ul>
                             ) : (
-                                <p className="py-4 text-center text-sm text-muted">目前沒有示範例句，可以按「重新產生」建立</p>
+                                <p className="py-4 text-center text-sm text-muted">{seedsPending ? '示範例句產生中…' : '目前沒有示範例句，可以按「重新產生」建立'}</p>
                             )}
                         </section>
                     </>
