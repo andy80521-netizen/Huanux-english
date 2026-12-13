@@ -182,7 +182,14 @@ export async function runExtractBatchLeg(deps: BatchDeps, input: BatchInput): Pr
         const j = await t.get(jobPath);
         if (!j || j.status !== 'running' || j.attempt !== attempt) return { kind: 'stale' as const };
         if (j.leaseId && typeof j.leaseUntil === 'number' && j.leaseUntil > deps.now()) return { kind: 'busy' as const };
-        const usage = await t.get(usagePath);
+        let usage: Record<string, any> | null = null;
+        try {
+            usage = await t.get(usagePath);
+        } catch (e) {
+            // 規則擋住用量文件：這棒不記錄用量（工作照常進行）
+            if (e instanceof FirestoreRestError && e.status === 403) usage = { __disabled: true };
+            else throw e;
+        }
         t.update(jobPath, {
             leaseId, leaseUntil: deps.now() + LEASE_MS, heartbeatAt: deps.now(), leg: (Number(j.leg) || 0) + 1,
             ...(typeof j.startedAt === 'number' ? {} : { startedAt: deps.now() }),
@@ -199,7 +206,7 @@ export async function runExtractBatchLeg(deps: BatchDeps, input: BatchInput): Pr
     const scheduler = createFreeScheduler({ limits: input.limits, dailyShare: input.dailyShare, usedToday: claim.usage, now: deps.now });
     // 每日用量：和其他工作共用同一份文件。寫入時重讀最新總量、只加上自己的增量（不覆蓋別人的），寫完把總量同步回排程
     let usageSynced: DailyUsage = scheduler.usage();
-    let usageDisabled = false;   // 規則擋住用量文件時：這棒不再寫用量（不讓整筆寫入一起失敗）
+    let usageDisabled = !!(claim.usage as any).__disabled;   // 規則擋住用量文件時：這棒不再寫用量（不讓整筆寫入一起失敗）
     const addUsage = (a: DailyUsage, b: DailyUsage, sign = 1): DailyUsage => {
         const out: DailyUsage = {};
         for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) {
@@ -453,7 +460,12 @@ export async function runExtractBatchLeg(deps: BatchDeps, input: BatchInput): Pr
             afterEach: () => flush(),
         });
         await flush(true);
-        if (writeFailed) return fail('寫入結果一直失敗（網路或權限），請稍後按「重試」');
+        // 最後一批一定要寫進去才算完成：暫時性錯誤再試兩次，仍有沒寫進去的 → 失敗（不可標成完成而遺失結果）
+        for (let i = 0; i < 2 && pending.length > 0 && !lost; i++) {
+            await deps.sleep(1000 * (i + 1));
+            await flush(true);
+        }
+        if (writeFailed || (!lost && pending.length > 0)) return fail('寫入結果一直失敗（網路或權限），請稍後按「重試」');
         if (lost || outcome === 'lost') throw new LostOwnership();
 
         if (outcome === 'empty') {

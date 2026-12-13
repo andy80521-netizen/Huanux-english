@@ -36,6 +36,18 @@ const ExtractStatusBanner: React.FC<{ uid?: string }> = ({ uid }) => {
         return () => { clearInterval(t); document.removeEventListener('visibilitychange', onVisible); };
     }, []);
 
+    // 背景有心跳（真的在跑）→ 自動續接的計次歸零
+    const lastBeat = useRef(new Map<string, number>());
+    useEffect(() => {
+        for (const j of jobs) {
+            const hb = Number(j.heartbeatAt) || 0;
+            if (hb > (lastBeat.current.get(j.materialId) || 0)) {
+                lastBeat.current.set(j.materialId, hb);
+                autoCount.current.set(j.materialId, 0);
+            }
+        }
+    }, [jobs]);
+
     // 自動續接與繼續清理
     useEffect(() => {
         for (const j of jobs) {
@@ -44,9 +56,13 @@ const ExtractStatusBanner: React.FC<{ uid?: string }> = ({ uid }) => {
             if (j.status === 'abandoning') {
                 tried.current.add(key);
                 void deleteBatchResults(j.materialId).then(() => finishCleanup(j.materialId)).catch(() => {});
-            } else if (resumeUpdate(j, now) && (autoCount.current.get(j.materialId) || 0) < MAX_AUTO_RESUME) {
+            } else if (resumeUpdate(j, now)) {
+                // 正常的暫停（Token 到期、免費額度、派工失敗）不計次；只有「續接後背景一直沒有認領」（running 但沒動靜）才計次
+                const stale = j.status === 'running';
+                const count = autoCount.current.get(j.materialId) || 0;
+                if (stale && count >= MAX_AUTO_RESUME) continue;
                 tried.current.add(key);
-                autoCount.current.set(j.materialId, (autoCount.current.get(j.materialId) || 0) + 1);
+                if (stale) autoCount.current.set(j.materialId, count + 1);
                 void resumeBatchExtract(j.materialId).catch(() => {});
             }
         }

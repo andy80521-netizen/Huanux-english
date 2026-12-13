@@ -79,8 +79,9 @@ export async function saveBatchResults(p: {
         });
         // 之前幾次「存入」已排好計畫、但還沒寫進句型庫的新句型，也要當成既有句型比對
         const existingIds = new Set(existing.map(e => e.id));
+        const willSave = new Set(items.map(r => r.id));   // 句子已刪除的不會存，它的計畫也不算
         for (const r of p.results) {
-            if (r.data.jobId !== jobId || !r.data.plan || r.data.saved) continue;
+            if (r.data.jobId !== jobId || !r.data.plan || r.data.saved || !willSave.has(r.id)) continue;
             for (const e of r.data.plan.entries) {
                 if (e.relation === 'duplicate') continue;
                 const id = batchPatternId(jobId, r.id, e.candidateIndex);
