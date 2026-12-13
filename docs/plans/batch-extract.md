@@ -47,16 +47,19 @@
 |---|---|---|---|---|
 | 開新一批 | 沒有工作文件 | **新產生的隨機值**（只含英數、`-`、`_`；不用 materialId） | 1 | 無 |
 | 續接 | `paused`；或 `running` 但心跳超過 3 分鐘**且租約已過期** | 不變 | +1 | 保留 |
-| 重試失敗句（使用者按） | `done`、`error` | 不變 | +1 | 保留；只認領 `failed` 與沒有結果的句子 |
+| 重試失敗句（使用者按） | `done`、`error` | 不變 | +1 | 保留；`runMode: 'retryFailed'`：只認領 `failed` 與沒有結果的句子（O-18） |
 | 放棄／存檔完成後清理 | 任何 | — | — | 先改 `abandoning`（開工一律拒絕）→ **先**每批最多 100 筆刪完 `results` → **最後**刪工作文件；中斷就下次打開繼續刪 |
 
 - 都用**前端交易**（比照 `backgroundSave` 的交易開工），兩台裝置同時按只有一台成功
-- 續接、重試只用 `update` 改 `attempt`、`status`、`requestedAt` 並清租約，**不可整份覆寫**（會清掉 `jobId`）
-- 工作文件欄位：`jobId`、`status`（`running`／`paused`／`done`／`error`／`cancelled`／`abandoning`）、`attempt`、`level`（開頭讀一次）、`materialTitle`、`createdAt`、`requestedAt`、`leaseId`、`leaseUntil`、`leg`、`heartbeatAt`、`done`、`failed`、`paidCalls`、統計（見第 4 節）、`errorMessage`
+- 續接、重試只用 `update` 改 `attempt`、`status`、`runMode`、`requestedAt` 並清租約，**不可整份覆寫**（會清掉 `jobId`）
+- `runMode`：開新一批與續接＝`'resume'`（跳過 `ok` 與 `failed`）；重試失敗句＝`'retryFailed'`（跳過 `ok`，重做 `failed` 與沒有結果的句子）；body 也帶同一個值，後端以工作文件為準
+- `abandoning` 的清理由 `ExtractStatusBanner`（App 打開時）接手繼續刪，刪完才允許開新一批（O-20）
+- 工作文件欄位：`jobId`、`runMode`、`status`（`running`／`paused`／`done`／`error`／`cancelled`／`abandoning`）、`attempt`、`level`（開頭讀一次）、`materialTitle`、`createdAt`、`requestedAt`、`leaseId`、`leaseUntil`、`leg`、`heartbeatAt`、`done`、`failed`、`paidCalls`、統計（見第 4 節）、`errorMessage`
 - **不放句子快照**：後端自己讀教材挑句子
 
 ### 2. 開始（前端）
 - 「已完成」分頁的按鈕「萃取全部未萃取（N 句）」；N＝未刪除、`isSentenceCompleted`、`extracted` 不是 true；N = 0 不顯示
+- 測試模式（D9）：環境變數 `VITE_EXTRACT_BATCH_TEST_ANY_SENTENCE=1`（只設在預覽網站；前端建置時讀得到、背景函式也讀同一個）→ 前端的 N 與按鈕、後端挑句子都包含練習中的句子（O-16）
 - 先確認：「約 N 句，預估付費呼叫約 2N 次」（D8，不設上限）
 - 交易開新一批 → `getIdToken(true)` → 呼叫 `extract-batch`，body `{ idToken, materialId, attempt }`；等最多 10 秒的 202，失敗 → `status: 'error'`
 - 工作進行中：那幾句的單句「萃取」按鈕停用
@@ -65,17 +68,19 @@
 - 外殼：接住所有錯誤、一律回 200；平台失敗重試（1、2 分鐘後）靠租約擋住
 - **白名單** `EXTRACT_BATCH_UIDS`（D3）；不符、金鑰錯誤 → 寫 `status: 'error'` 與原因
 - `verifyRealUserToken` → 讀工作文件：`status == 'running'` 且 `attempt` 相符 → **搶租約**（`leaseId`、`leaseUntil` = 現在 + 3 分鐘、`leg`；`updateTime` 前置條件）；租約由別人持有且未過期 → 結束
-- **讀教材本身**挑句子：未刪除、`isSentenceCompleted`（D9 測試模式例外）、未萃取，且**沒有「`jobId` 相同、`state` 為 `ok` 或 `failed`」的結果**（O-14：接力時也跳過失敗句，失敗句只在使用者按「重試失敗句」時重做）；教材不存在 → `error`
+- **讀教材本身**挑句子：未刪除、`isSentenceCompleted`（D9 測試模式例外）、未萃取；再依 `runMode` 排除：`resume` 排除「`jobId` 相同且 `state` 為 `ok` 或 `failed`」的句子（O-14）；`retryFailed` 只排除 `ok`（O-18）；教材不存在 → `error`
   - 句子或翻譯超過 1000 字 → 直接記 `failed`（原因：太長）；程度只用工作文件的 `level`，經 `normalizeLearnerLevel`
 - **AI 處理池**：
   - 跳過 Groq；模型依 D1（建議付費 Gemini 3.6 Flash，備援 3.5 Flash）
   - 同時數：環境變數 `EXTRACT_BATCH_CONCURRENCY`，**預設起始 20、遇 429 減半、連續成功後慢慢加回、上限 40**；斷路器：任一句遇到某模型 429，之後一段時間所有句子先跳過它
-  - 每次 AI 呼叫 60 秒逾時；**429 放回佇列、不算次數**；**逾時同一句累計 3 次 → `failed`**（O-14）；解析失敗、內容錯誤算次數，最多 2 次（第 2 次換模型）→ `failed`
-  - 萃取與審核使用 `netlify/shared` 的同一套提示詞函式與整理函式（`buildExtractFromSentencePrompt`、`buildReviewExtractionPrompt`、`normalizeExtractedPatterns`、`cleanAndParseJSON`）；**審核結果的檢查**（修正後寫法要通過 `isAcceptablePatternText` 否則當刪除、寫法沒變當保留、字數截斷）與 keep/fix/drop 合併，抽成 `netlify/shared` 的純函式，**測試證明輸出與 `ai-text` 現有分支、前端合併一致**（O-13）
+  - 每次 AI 呼叫 60 秒逾時；**429 放回佇列、不算次數**；**逾時同一句累計 3 次 → `failed`**（O-14；計數在記憶體，交棒時歸零最多多付一兩次，可接受）
+  - 只有**萃取**步驟的解析失敗、內容錯誤算次數，最多 2 次（第 2 次換模型）→ `failed`
+  - **審核步驟失敗（呼叫失敗、空內容、JSON 壞掉）不重試、不計次**：寫 `state: 'ok'`、`reviewed: false`、沿用萃取句型（與單句萃取的 `catch` 相同，O-17）
+  - 萃取與審核使用 `netlify/shared` 的同一套提示詞函式與整理函式（`buildExtractFromSentencePrompt`、`buildReviewExtractionPrompt`、`normalizeExtractedPatterns`、`cleanAndParseJSON`）；**審核結果的檢查**（修正後寫法要通過 `isAcceptablePatternText` 否則當刪除、寫法沒變當保留、字數截斷）與 keep/fix/drop 合併，抽成 `netlify/shared` 的純函式，**測試證明輸出一致**（O-13、O-17）：測試直接呼叫真正的 `ai-text` handler（mock 驗證與 `callQualityTextMeta`），把同一份審核 JSON 的 handler 輸出送進前端相同的合併，與純函式比；`isAcceptablePatternText` 直接 import `extractNormalize.ts`，不複製
   - `ai-text` 一行都不改（舊測試用正規表示式釘住寫法）
 - **單一寫入者**：結果先放記憶體佇列，約每 2 秒一次 `runOptimistic`：重讀工作文件確認 `status`、`attempt`、`leaseId`、`leg` 都是自己的 → 一次 commit（每次最多 100 筆）：
   - `results/{sentenceId}`：`jobId`、`attempt`、`state: 'ok' | 'failed'`、`patterns`、`review`（含 `reviewed: false` 時）、`model`、`ms`、`reason?`
-    - **不論舊文件是誰的都可覆寫**：先讀出 `updateTime` 當前置條件寫入（O-15：殘留的舊結果不會卡住新一批；舊一棒仍會因工作文件確認失敗而丟掉佇列）。結果文件用 REST 分頁列出，不逐筆 GET
+    - **整份取代，不合併**（O-15、O-19）：同一筆 commit 先讀結果文件——不存在 → `create`；存在（不論是誰的）→ 以讀到的 `updateTime` 為前置條件**整份取代**（`firestoreRest` 新增 `replace`：不帶 `updateMask` 的寫入），舊的 `plan`、`saved`、`reason`、`patterns` 都不留。舊一棒仍因同一筆 commit 的工作文件前置條件失敗而整筆丟掉。結果文件用 REST 分頁列出，不逐筆 GET
   - 工作文件：`done`、`failed`、`paidCalls`、統計、`heartbeatAt`，並**延長 `leaseUntil`**
   - 確認失敗（取消、被接管、attempt 變了）→ 丟掉佇列、停止送新句子、結束
 - **接力（沒有上限）**：剩約 2 分鐘到 15 分鐘 → 停止送新句 → 等進行中的呼叫（最多 60 秒）→ 寫完最後一批 → 同一次 commit 釋放租約、`leg + 1` → 派工給下一棒（只派到請求本身且在允許清單的 origin；不符或失敗 → `paused`）
@@ -92,6 +97,7 @@
   - 執行中：「集體萃取中：〈教材〉12/40」
   - 完成：「〈教材〉集體萃取完成（1 分 12 秒），查看結果」，一直顯示到處理完
   - 可續接的狀態（第 1 節）：App 打開時自動續接；失敗才顯示「繼續」
+  - `abandoning`：App 打開時自動繼續清理（O-20）
   - `error`：原因＋「重試失敗的句子」「放棄」
 - 「集體萃取結果」畫面：**依 `jobId` 讀** `results`（一次讀取）；依句子分組、可折疊、預設全勾、「全選／全不選」；失敗句列在最下面可「重試失敗的句子」；`done` 時就有「放棄」；顯示總時間與付費呼叫數
   - 存檔前重讀教材：已單句萃取或已刪除的句子預設不勾並標示
@@ -193,6 +199,15 @@ Codex：「沒有重大問題」。Gemini 3.8 Flash、Grok 提出以下 🟠，�
 - **O-15 🟠** 刪除順序沒定、殘留結果用「不存在才建立」會卡住寫入 → 一律先刪 results 再刪工作文件；結果寫入讀出 `updateTime` 後覆寫
 - 🟡 租約長度與延長 → 每次 commit 延長 3 分鐘；🟡 D7 不標記失敗句 → 已寫明；🟡 結果文件用 REST 分頁列出
 
+## 第 3 輪質詢（2026-12-13，規劃最後一輪）的修正（已併入上方設計）
+Codex 1 條 🟠、Grok 4 條 🟠，沒有新的 🔴；全部採納。**已達規劃 3 輪上限，以下修正沒有再送委員會確認，實作後的程式審查會再檢查**：
+- **O-16 🟠（Codex）** 前端的 N 與按鈕沒套用測試模式 → 用同一個 `VITE_EXTRACT_BATCH_TEST_ANY_SENTENCE`，前後端一致
+- **O-17 🟠（Grok）** 審核失敗被算成解析失敗 → 多萃取一次、甚至把已萃出的句子記成失敗 → 只有萃取步驟計次；審核失敗沿用萃取結果、`reviewed: false`；一致性測試打真正的 `ai-text` handler
+- **O-18 🟠（Grok）** 「重試失敗句」與續接沒有區分，按了會空轉 → `runMode: 'resume' | 'retryFailed'`
+- **O-19 🟠（Grok）** `firestoreRest` 的 `set`／`update` 只改給的欄位，「覆寫」會留下舊的 `plan`／`saved`，新一批會用到上一批的寫入計畫；沒有舊文件時讀不到 `updateTime` → 不存在用 `create`、存在用新增的 `replace` 整份取代
+- **O-20 🟠（Grok）** `abandoning` 沒有人接手，清理中斷後永遠不能開工 → `ExtractStatusBanner` 在 App 打開時繼續清理
+- 不同意（DeepSeek）：「純函式應只有一份、`ai-text` 也改用」——舊測試用正規表示式釘住 `ai-text` 寫法，改 `ai-text` 要改舊測試；維持「`ai-text` 不改＋一致性測試」
+
 ## 需要擁有者決定
 - **D1 模型**：建議集體萃取直接用付費 Gemini 3.6 Flash（備援 3.5 Flash），不走 Groq 與免費（委員會一致同意）；單句萃取維持現狀。品質可能與逐句萃取略有不同，手動試用時抽 5 句比對
 - **D2 「沒有上限」的承諾**（O-2）：
@@ -278,4 +293,4 @@ Codex：「沒有重大問題」。Gemini 3.8 Flash、Grok 提出以下 🟠，�
 - 2026-12-13 擁有者：做法 A（逐句萃取＋審核，合在一起勾選）；伺服器背景（大級）；驗證方式：1. 很多句一起進行，沒有上限 2. 最高速度得出結果
 
 ## 進度紀錄
-- 2026-12-13 建立規劃草案；問題盤點完成（41 條）並修正設計；PR #67；委員會第一輪完成，修正 O-1～O-8；第 2 輪質詢完成，修正 O-9～O-12；退回判斷：需退回（O-13～O-15）→ 設計改寫成定案版；下一步：第 3 輪（只針對 O-13～O-15）
+- 2026-12-13 建立規劃草案；問題盤點完成（41 條）並修正設計；PR #67；委員會第一輪完成，修正 O-1～O-8；第 2 輪質詢完成，修正 O-9～O-12；退回判斷：需退回（O-13～O-15）→ 設計改寫成定案版；第 3 輪（最後一輪）修正 O-16～O-20；下一步：最終一致性檢查 → 規劃報告
