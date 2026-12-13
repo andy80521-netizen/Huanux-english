@@ -6,7 +6,7 @@ import { Material, CoverStyle } from '../types';
 import { ChevronLeft, Play, Pause, Mic, Loader2, Sparkles, Trash2, RotateCcw, BookOpen, X, Search, RefreshCw, Clock3, MoreHorizontal } from 'lucide-react';
 import SentenceTimeEditor from './SentenceTimeEditor';
 import { auth, db, appId } from '../firebase';
-import { doc, onSnapshot, collection, setDoc, updateDoc, getDoc } from 'firebase/firestore';
+import { doc, onSnapshot, collection, setDoc, updateDoc, getDoc, runTransaction } from 'firebase/firestore';
 import ShadowingPracticeView from './ShadowingPracticeView';
 import { extractPatternsFromSentence } from '../services/gemini';
 import { formatExtractTiming } from '../utils/extractTiming';
@@ -27,6 +27,14 @@ import ProgressBar from './ui/ProgressBar';
 import SegmentedControl from './ui/SegmentedControl';
 import { materialProgress, MASTERY_MAX, isSentenceCompleted, nextPracticeIndex } from '../utils/materialProgress';
 import { displayShadowingMastery } from '../utils/shadowingMastery';
+import { markSentencesExtracted } from '../utils/batchSavePlan';
+import { getLearnerLevel } from '../utils/learnerLevel';
+import { jobBannerText, type ExtractJob } from '../utils/extractJobState';
+import { startBatchExtract, subscribeExtractJob } from '../services/extractBatch';
+import BatchExtractResultView from './BatchExtractResultView';
+
+// 集體萃取的測試模式（只設在預覽網站，D9）：練習中的句子也算
+const BATCH_TEST_ANY_SENTENCE = (import.meta as any).env?.VITE_EXTRACT_BATCH_TEST_ANY_SENTENCE === '1';
 
 // 句子分頁（擁有者 2026-12-12）：熟練度達 300 移到「已完成」
 type SentenceTab = 'active' | 'done';
@@ -52,6 +60,17 @@ export default function MaterialDetailView({ materialId, onBack }: { materialId:
 
     
         return () => unsubscribe();
+    }, [materialId]);
+
+    // 集體萃取（docs/plans/batch-extract.md）：這份教材的工作
+    const [batchJob, setBatchJob] = useState<ExtractJob | null>(null);
+    const [batchConfirm, setBatchConfirm] = useState(false);
+    const [batchStarting, setBatchStarting] = useState(false);
+    const [showBatchResult, setShowBatchResult] = useState(false);
+    useEffect(() => {
+        const uid = auth.currentUser?.uid;
+        if (!uid || !materialId) return;
+        return subscribeExtractJob(uid, materialId, setBatchJob);
     }, [materialId]);
     const audioRef = useRef<HTMLAudioElement>(null);
     const [playingIndex, setPlayingIndex] = useState<number | null>(null);
@@ -199,6 +218,20 @@ export default function MaterialDetailView({ materialId, onBack }: { materialId:
     const deletedIndices = material.sentences.map((s, i) => (s.deleted ? i : -1)).filter(i => i >= 0);
     const doneIndices = activeIndices.filter(i => isSentenceCompleted(material.sentences[i]));
     const practicingIndices = activeIndices.filter(i => !isSentenceCompleted(material.sentences[i]));
+    // 集體萃取的對象：未刪除、已完成（測試模式含練習中）、還沒萃取
+    const batchCandidates = activeIndices.filter(i => material.sentences[i].extracted !== true && (BATCH_TEST_ANY_SENTENCE || isSentenceCompleted(material.sentences[i])));
+    const batchJobActive = !!batchJob && ['running', 'paused', 'abandoning'].includes(String(batchJob.status));
+    const handleStartBatch = async () => {
+        setBatchConfirm(false);
+        setBatchStarting(true);
+        try {
+            await startBatchExtract(material.id, material.title || '', getLearnerLevel());
+        } catch (err: any) {
+            showExtractMessage(err?.message || '無法開始集體萃取', true);
+        } finally {
+            setBatchStarting(false);
+        }
+    };
 
     if (retellTarget) {
         return (
@@ -301,13 +334,16 @@ export default function MaterialDetailView({ materialId, onBack }: { materialId:
     };
 
     // 把句子標記為「已萃取」
+    // 交易內讀最新的句子陣列、以 sentenceId 只改這一句（不用畫面上的舊陣列整個寫回，PR #66 地雷）
     const markExtracted = async (index: number) => {
         const uid = auth.currentUser?.uid;
-        if (!uid || !material) return;
-        const updatedSentences = [...material.sentences];
-        updatedSentences[index] = { ...updatedSentences[index], extracted: true };
-        await updateDoc(doc(db, `artifacts/${appId}/users/${uid}/materials`, material.id), {
-            sentences: updatedSentences
+        const sentenceId = material?.sentences[index]?.id;
+        if (!uid || !material || !sentenceId) return;
+        const ref = doc(db, `artifacts/${appId}/users/${uid}/materials`, material.id);
+        await runTransaction(db, async (tx) => {
+            const snap = await tx.get(ref);
+            if (!snap.exists()) return;
+            tx.update(ref, { sentences: markSentencesExtracted(snap.data().sentences || [], [sentenceId]) });
         });
     };
 
@@ -617,6 +653,26 @@ export default function MaterialDetailView({ materialId, onBack }: { materialId:
                     {sentenceTab === 'active' && practicingIndices.length === 0 && (
                         <p className="py-10 text-center text-sm text-muted">這個單元的句子都完成了，可以到「已完成」複習</p>
                     )}
+                    {sentenceTab === 'done' && (batchJob ? (
+                        <div className="mt-3 flex items-center justify-between gap-3 rounded-2xl border border-line bg-surface px-4 py-3" role="status">
+                            <span className="text-[13px] leading-relaxed text-muted">{jobBannerText(batchJob, Date.now())}</span>
+                            {batchJob.phase !== 'seeds' && ['done', 'error', 'cancelled'].includes(String(batchJob.status)) && (
+                                <Button size="sm" variant="secondary" onClick={() => setShowBatchResult(true)}>查看結果</Button>
+                            )}
+                        </div>
+                    ) : batchCandidates.length > 0 && (
+                        <div className="mt-3">
+                            <Button
+                                size="sm"
+                                variant="secondary"
+                                onClick={() => setBatchConfirm(true)}
+                                disabled={batchStarting || extractingIndex !== null}
+                                icon={batchStarting ? <Loader2 size={15} className="animate-spin" aria-hidden="true" /> : <Sparkles size={15} aria-hidden="true" />}
+                            >
+                                {`萃取全部未萃取（${batchCandidates.length} 句）`}
+                            </Button>
+                        </div>
+                    ))}
                     {sentenceTab === 'done' && doneIndices.length === 0 && (
                         <p className="py-10 text-center text-sm text-muted">還沒有完成的句子；熟練度達 300 的句子會移到這裡</p>
                     )}
@@ -700,7 +756,7 @@ export default function MaterialDetailView({ materialId, onBack }: { materialId:
                                                     variant="ghost"
                                                     size="sm"
                                                     onClick={() => handleExtract(i)}
-                                                    disabled={extractingIndex !== null}
+                                                    disabled={extractingIndex !== null || batchJobActive}
                                                     title={s.extracted ? '已萃取過，可重新萃取（與既有句型重複的會自動略過）' : undefined}
                                                     icon={extractingIndex === i ? <Loader2 size={15} className="animate-spin" aria-hidden="true" /> : <Sparkles size={15} aria-hidden="true" />}
                                                     className="text-gold! hover:bg-gold/10!"
@@ -858,6 +914,19 @@ export default function MaterialDetailView({ materialId, onBack }: { materialId:
 
             {quickCardPatternId && (
                 <PatternQuickCard patternId={quickCardPatternId} onClose={() => setQuickCardPatternId(null)} />
+            )}
+
+            <ConfirmDialog
+                isOpen={batchConfirm}
+                title="萃取全部未萃取的句子？"
+                message={`約 ${batchCandidates.length} 句；只用免費模型，句子多時可能分幾天完成。免費額度與其他功能共用，當天額度用完後，單句萃取、造句檢查等會改用付費。可以關掉 App，完成後回來勾選存入。`}
+                confirmText="開始"
+                onConfirm={handleStartBatch}
+                onCancel={() => setBatchConfirm(false)}
+            />
+
+            {showBatchResult && batchJob && (
+                <BatchExtractResultView materialId={material.id} job={batchJob} onClose={() => setShowBatchResult(false)} />
             )}
 
             {extractPreview && (

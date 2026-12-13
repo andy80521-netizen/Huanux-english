@@ -330,3 +330,8 @@ Codex 1 條 🟠、Grok 4 條 🟠，沒有新的 🔴；全部採納。**已達
 
 ## 進度紀錄
 - 2026-12-13 建立規劃草案；問題盤點完成（41 條）並修正設計；PR #67；委員會第一輪完成，修正 O-1～O-8；第 2 輪質詢完成，修正 O-9～O-12；退回判斷：需退回（O-13～O-15）→ 設計改寫成定案版；第 3 輪（最後一輪）修正 O-16～O-20；最終一致性檢查：可交核准（補 O-21）；規劃報告後擁有者改為只用免費、例句延後背景產生 → 規劃更新；變更的退回判斷補 O-A～O-D，複查可交核准；擁有者核准（D11 保留 30%）；下一步：驗收測試 commit → 分階段實作
+- 2026-12-13 驗收測試 commit `9cb74ad`（`tests/batchExtractPieces.test.ts`、`tests/batchExtractCore.test.ts`、`tests/batchExtractFront.test.ts`）；`8c88a2a` 只補一個回傳型別標註（tsc 需要，未改斷言）
+- 2026-12-13 實作完成：後端 `netlify/shared/{freeModels,freeScheduler,extractReview,extractBatch}.ts`、`netlify/functions/extract-batch.ts`、`firestoreRest` 新增 `replace`（`TxApiFull`，舊 `TxApi` 不變）與 `listDocuments`；前端 `src/utils/{selectExistingForClassify,batchSavePlan,extractJobState}.ts`、`src/services/{extractBatch,batchSave}.ts`、`ExtractStatusBanner`、`BatchExtractResultView`；check.sh 通過（1513 測試）
+- 與規劃的小差異：只用免費金鑰的呼叫放在新檔 `freeModels.ts`（不是 `aiKeys.ts`）；結果文件的「整份取代」不先讀（同一筆 commit 已有工作文件前置條件擋舊一棒，效果相同、少讀一次）；萃取回應若被包成 `{ patterns: [...] }` 也接受；免費模式預設同時數 12（`EXTRACT_BATCH_CONCURRENCY` 可調）
+- 下一步：審查第 1 輪（Codex、Gemini、3 個程式審查子代理）
+

@@ -16,6 +16,7 @@ import BadgeMode from './components/BadgeMode';
 import PersonalMode from './components/PersonalMode';
 import MaterialImportMode from './components/MaterialImportMode';
 import SaveStatusBanner from './components/SaveStatusBanner';
+import ExtractStatusBanner from './components/ExtractStatusBanner';
 import LanguageModelMode from './components/LanguageModelMode';
 import PageEnter from './components/ui/PageEnter';
 
@@ -388,6 +389,7 @@ const App: React.FC = () => {
           </div>
         )}
         <SaveStatusBanner uid={user?.uid} onResumeReview={(id) => { setResumeReviewId(id); setActiveTab('material'); }} />
+        <ExtractStatusBanner uid={user?.uid} />
         <main className="relative flex-1 min-h-0 overflow-hidden">
           {/* 四個分頁都已改版成寬版（UI 改版 ④ 起），內容區最大 1200px */}
           <div className="mx-auto h-full w-full lg:max-w-[1200px]">
