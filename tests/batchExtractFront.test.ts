@@ -142,7 +142,7 @@ describe('可恢復的存檔協定（O-3、O-10）', () => {
   });
   it('重跑：已 saved → 不寫任何東西；固定 id 已存在且內容相同 → 視為已寫入；內容不同 → 失敗', async () => {
     const { executeSentencePlan, BatchSaveError } = await plan();
-    const base = (extra: Record<string, any>) => ({
+    const base = (extra: Record<string, any>): Record<string, any> => ({
       mat: { sentences: [{ id: 's0', text: 'S0' }] }, 'res/s0': { jobId: 'J', state: 'ok' }, ...extra,
     });
     const ctx = { jobId: 'J', sentenceId: 's0', sourceMaterialId: 'M', sourceLabel: 'S0', plan: { sentenceId: 's0', entries: [{ candidateIndex: 0, relation: 'new' }] }, candidates: [cand('a')], paths, arrayUnion };
