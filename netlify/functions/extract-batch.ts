@@ -1,6 +1,6 @@
 // 集體萃取的背景函式（Background Function，每棒最多 15 分鐘）
 // 規劃：docs/plans/batch-extract.md（擁有者 2026-12-13 核准）；流程與所有權規則見 netlify/shared/extractBatch.ts
-// 只用免費模型；白名單 EXTRACT_BATCH_UIDS；寫入一律用使用者的 ID Token（不用服務帳號）
+// 只用免費模型；白名單 EXTRACT_BATCH_UIDS（沒設定時所有正式登入的帳號都能用）；寫入一律用使用者的 ID Token（不用服務帳號）
 import { verifyRealUserToken } from '../shared/auth';
 import { runOptimistic, listDocuments, APP_ID } from '../shared/firestoreRest';
 import { callFreeModel } from '../shared/freeModels';

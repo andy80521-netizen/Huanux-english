@@ -432,10 +432,12 @@ describe('背景函式外殼', () => {
     expect(s()).toContain('EXTRACT_BATCH_UIDS');
     expect(s()).not.toMatch(/status: (4|5)\d\d/);
   });
-  it('白名單判斷：沒設定時誰都不能用', async () => {
+  // 擁有者 2026-12-13 改口並同意修改本測試：沒設定白名單時所有正式登入的帳號都能用
+  it('白名單判斷：沒設定時都能用；設定後只限名單內', async () => {
     const { isBatchAllowed } = await core();
-    expect(isBatchAllowed('u1', undefined)).toBe(false);
-    expect(isBatchAllowed('u1', '')).toBe(false);
+    expect(isBatchAllowed('u1', undefined)).toBe(true);
+    expect(isBatchAllowed('u1', '')).toBe(true);
+    expect(isBatchAllowed('u1', ' , ')).toBe(true);
     expect(isBatchAllowed('u1', 'u0, u1 ,u2')).toBe(true);
     expect(isBatchAllowed('u9', 'u0,u1')).toBe(false);
   });

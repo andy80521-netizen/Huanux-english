@@ -26,10 +26,14 @@ export const DEFAULT_CONCURRENCY = 12;
 const IDLE_WAIT_MS = 200;
 const MAX_WAIT_STEP_MS = 2_000;
 
-/** 白名單：環境變數 EXTRACT_BATCH_UIDS（逗號分隔）；沒設定時誰都不能用（擁有者 D3） */
+/**
+ * 白名單：環境變數 EXTRACT_BATCH_UIDS（逗號分隔）。
+ * 擁有者 2026-12-13 改口：目前只有擁有者在用 → 沒設定時所有正式登入的帳號都能用；設定後只限名單內的帳號
+ */
 export function isBatchAllowed(uid: string, raw: string | undefined): boolean {
-    if (!raw) return false;
-    return raw.split(',').map(s => s.trim()).filter(Boolean).includes(uid);
+    const list = String(raw || '').split(',').map(s => s.trim()).filter(Boolean);
+    if (list.length === 0) return true;
+    return list.includes(uid);
 }
 
 /** ID Token（JWT）的到期時間（毫秒）；解析失敗回 0 */
