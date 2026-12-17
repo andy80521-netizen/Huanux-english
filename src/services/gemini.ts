@@ -89,7 +89,8 @@ export async function uploadFileToGemini(file: File) {
 }
 
 
-const TTS_MODEL = 'gemini-3.1-flash-tts-preview'; // 獨立常數，之後要換模型只改這裡
+// 2026-12-18 起 Google 停用 gemini-3.1-flash-tts-preview（停用後呼叫會直接失敗，不會觸發下方備援），改用 Google 建議的 3.8 Flash TTS
+const TTS_MODEL = 'gemini-3.8-flash-tts'; // 獨立常數，之後要換模型只改這裡
 
 // 主要模型忙碌時：等 2 秒再試主要模型一次（盡量維持同一份教材聲音一致），仍失敗才改用備用模型
 const TTS_MODELS = withTestFallback([TTS_MODEL, TTS_MODEL, 'gemini-3.8-flash-lite-tts']);
@@ -148,10 +149,9 @@ export async function generateSpeechForSentences(
                 config: {
                     responseModalities: ["AUDIO"],
                     speechConfig: {
+                        // 3.8 TTS 官方文件的單一聲音寫法是 voiceConfig.voice（舊版是 prebuiltVoiceConfig.voiceName）
                         voiceConfig: {
-                            prebuiltVoiceConfig: {
-                                voiceName: "Aoede"
-                            }
+                            voice: "Aoede"
                         }
                     }
                 }
