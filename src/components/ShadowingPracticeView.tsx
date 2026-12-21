@@ -4,7 +4,10 @@ import { ChevronLeft, Mic, AlertCircle, RotateCcw, Send, Loader2, Headphones, Ch
 import { transcribeRecordingDetailed } from '../services/gemini';
 import { transcriberLabel } from '../utils/transcriber';
 import { playAfterRecordingStarts } from '../utils/recordingTiming';
-import { useMicSession, waitForMicLive, micSampler, logMicLive, MicReleasedError, KEEP_MIC_OPEN } from '../utils/micSession';
+import {
+    useMicSession, waitForMicLive, micSampler, logMicLive, MicReleasedError, KEEP_MIC_OPEN, type MicLiveDetail,
+    formatMicLiveDetail, markMicConfirmed, isMicConfirmed, micConfirmEpoch, markMicConfirmedIf, micConfirmInfo,
+} from '../utils/micSession';
 import { calculateShadowingScores, isShadowingPass, PracticeScores, SHADOWING_PASS_ABOVE_TOTAL } from '../utils/scoring';
 import WordDiffView from './WordDiffView';
 import SentenceAnalysisPanel from './SentenceAnalysisPanel';
@@ -26,7 +29,10 @@ import SegmentedControl from './ui/SegmentedControl';
 import { watchSegmentEnd, seekSegmentStart, guardSegmentStart, prepareSegmentStart, pauseSafely, PREPARE_TIMEOUT_MS } from '../utils/segmentEnd';
 import { createPlaybackTrace, PlaybackTrace } from '../utils/playbackTrace';
 import { formatPlayRange } from '../utils/timeEdit';
-import { createAutoSession, AutoSession, AutoView, AutoStopReason, AutoSummary, SILENT_VOICED_MS } from '../utils/autoShadowing';
+import { createAutoSession, AutoSession, AutoView, AutoStopReason, AutoSummary, SILENT_VOICED_MS, shouldContinueOnMicTimeout } from '../utils/autoShadowing';
+
+/** 診斷紀錄單筆字數上限 */
+const TRACE_MSG_MAX = 300;
 
 /** 按下跟讀的靜音解鎖播放最多等幾毫秒，之後一律暫停、拉回起點（docs/plans/shadowing-stable-playback.md） */
 const UNLOCK_WAIT_MS = 1500;
@@ -254,7 +260,8 @@ export default function ShadowingPracticeView({ material, sentenceIndex, onBack,
     const traceRef = useRef<PlaybackTrace | null>(null);
     /** 原音播放器已解鎖（iPhone 每個播放器只需在點擊當下播放過一次）：之後不再做靜音解鎖播放（docs/plans/ios-ended-fix.md） */
     const unlockedRef = useRef(false);
-    const trace = (msg: string) => traceRef.current?.mark(msg);
+    /** 診斷紀錄單筆最多 TRACE_MSG_MAX 字（docs/plans/auto-shadow-mic-stop.md D） */
+    const trace = (msg: string) => traceRef.current?.mark(msg.length > TRACE_MSG_MAX ? `${msg.slice(0, TRACE_MSG_MAX)}…` : msg);
     const [traceCopied, setTraceCopied] = useState<string | null>(null);
     const [traceFallback, setTraceFallback] = useState<string | null>(null);
     
@@ -647,6 +654,13 @@ export default function ShadowingPracticeView({ material, sentenceIndex, onBack,
                 Promise.race([unlock, new Promise<'slow'>((r) => setTimeout(() => r('slow'), UNLOCK_WAIT_MS))]),
             ]);
             trace(`解鎖結果：${unlockResult}`);
+            {
+                // 診斷：麥克風是沿用、等 unmute 後沿用，還是重開；本場次是否已確認收音（docs/plans/auto-shadow-mic-stop.md D）
+                const info = mic.lastAcquire();
+                const ci = micConfirmInfo(h);
+                trace(`麥克風來源：${info.source}${info.reason ? `（${info.reason}）` : ''}；context ${h.ctx.state}；`
+                    + `已確認收音：${ci.confirmed ? '是' : '否'}${ci.lastClearReason ? `（上次清除：${ci.lastClearReason}）` : ''}`);
+            }
             /** 結束靜音解鎖播放：暫停並取消靜音（這時還沒設定起點，不會在跳轉中暫停） */
             const endUnlock = () => {
                 gesture.ended = true;
@@ -673,6 +687,7 @@ export default function ShadowingPracticeView({ material, sentenceIndex, onBack,
                         new Promise((r) => setTimeout(r, 1000)),
                     ]);
                     if (isStale()) { stopStarting(); return; }
+                    trace(`自動：恢復後 context ${h.ctx.state}`);
                     if (!micRunning()) {
                         trace(`自動：麥克風仍是 ${h.ctx.state} → 停止`);
                         stopStarting();
@@ -718,6 +733,8 @@ export default function ShadowingPracticeView({ material, sentenceIndex, onBack,
             isBufferPhaseRef.current = false;
             voicedMsRef.current = 0;
             lastFrameAtRef.current = 0;
+            // 錄音開始時的確認世代：中途被清除（mute／unmute／中斷）就不能用這次的人聲重新確認（Codex 第 2 輪）
+            const confirmEpochAtStart = micConfirmEpoch(h);
 
             mediaRecorder.ondataavailable = (e) => {
                 if (e.data.size > 0) {
@@ -732,10 +749,12 @@ export default function ShadowingPracticeView({ material, sentenceIndex, onBack,
             // 錄音中麥克風音軌意外結束（來電、被系統收走）：不當成正常錄完，中止、不評分（Codex，docs/plans/review-fixes-50-51.md #3）
             const micTrack = h.stream.getAudioTracks()[0];
             let micLost = false;
-            const onMicLost = () => {
+            const onMicLost = (cause?: Event | string) => {
                 if (micLost || mediaRecorderRef.current !== mediaRecorder) return;
                 micLost = true;
-                trace('麥克風音軌中斷 → 中止這次錄音、不評分');
+                const source = typeof cause === 'string' ? cause
+                    : cause?.type === 'ended' ? '音軌 ended' : cause?.type === 'error' ? '錄音器 onerror' : '未知';
+                trace(`麥克風音軌中斷（來源：${source}；音軌 ${micTrack?.readyState ?? '-'}${micTrack?.muted ? '、muted' : ''}；context ${h.ctx.state}）→ 中止這次錄音、不評分`);
                 const wasAuto = !!autoKey && !!autoRef.current?.isActive();
                 if (wasAuto) stopAuto('mic');   // 顯示「點一下繼續」
                 abortRecording();
@@ -757,7 +776,7 @@ export default function ShadowingPracticeView({ material, sentenceIndex, onBack,
                     return;
                 }
                 // 錄音器先收到停止、音軌 ended 還沒送到：一樣當成麥克風中斷
-                if (micTrack && micTrack.readyState === 'ended') { onMicLost(); return; }
+                if (micTrack && micTrack.readyState === 'ended') { onMicLost('onstop 時音軌已 ended'); return; }
                 let speechSec = 0;
                 if (lastSoundTimeRef.current > 0 && recordingStartTimeRef.current > 0) {
                     speechSec = Math.max(0, (lastSoundTimeRef.current - recordingStartTimeRef.current) / 1000);
@@ -765,6 +784,10 @@ export default function ShadowingPracticeView({ material, sentenceIndex, onBack,
                 setUserSpeechSec(speechSec);
                 recordedMsRef.current = recordStartAtRef.current !== null ? performance.now() - recordStartAtRef.current : 0;
 
+                // 真的錄到人聲 → 這支麥克風確認能收音（世代沒變才算；docs/plans/auto-shadow-mic-stop.md B）
+                if (voicedMsRef.current >= SILENT_VOICED_MS && markMicConfirmedIf(h, confirmEpochAtStart)) {
+                    trace('麥克風確認收音（錄到人聲）');
+                }
                 // 自動跟讀：整段錄音有聲音的時間不到 SILENT_VOICED_MS → 沒有聲音，不送轉文字、不寫分數（docs/plans/auto-shadowing.md）
                 if (autoKey && autoRef.current?.currentAttempt() === autoKey && voicedMsRef.current < SILENT_VOICED_MS) {
                     trace(`自動：沒有偵測到聲音（${Math.round(voicedMsRef.current)}ms）`);
@@ -805,12 +828,23 @@ export default function ShadowingPracticeView({ material, sentenceIndex, onBack,
                 isCancelled,
                 // 麥克風真的收音後才播原音（iPhone 暖機期間錄到的是零，跟著原音開口的第一個字會被吃掉）
                 waitLive: async () => {
-                    const live = await waitForMicLive({ sample: micSampler(h), isCancelled });
+                    const box: { d: MicLiveDetail | null } = { d: null };
+                    const live = await waitForMicLive({ sample: micSampler(h), isCancelled, onDetail: (d) => { box.d = d; } });
                     logMicLive('影子跟讀', live, pressedAt);
-                    // 自動跟讀：麥克風沒有真的收到音訊 → 中止這次（不評分）、停止並請使用者點一下繼續（Codex 🔴）
+                    if (box.d && live !== 'cancelled') trace(`收音確認：${formatMicLiveDetail(box.d)}`);
+                    if (live === 'live') markMicConfirmed(h);
+                    // 自動跟讀逾時：安靜但麥克風正常（且已確認或點擊開始）→ 照常開始，同手動；
+                    // 完全零、凍住 → 中止這次（不評分）、停止並請使用者點一下繼續（docs/plans/auto-shadow-mic-stop.md B）
                     if (live === 'timeout' && autoKey && !isCancelled()) {
-                        trace('自動：麥克風收音確認逾時 → 停止');
-                        stopAuto('mic');
+                        const reason = box.d?.reason;
+                        const handleConfirmed = isMicConfirmed(h);
+                        const startedByTap = !!autoRef.current?.isFirstAttempt(autoKey);
+                        if (shouldContinueOnMicTimeout({ reason, handleConfirmed, startedByTap })) {
+                            trace(`自動：收音確認逾時但麥克風正常（${reason}；${handleConfirmed ? '已確認' : '點擊開始'}）→ 照常開始`);
+                        } else {
+                            trace(`自動：麥克風收音確認逾時（${reason ?? '未知'}；已確認：${handleConfirmed ? '是' : '否'}；點擊開始：${startedByTap ? '是' : '否'}）→ 停止`);
+                            stopAuto('mic');
+                        }
                     }
                 },
                 play: () => {
