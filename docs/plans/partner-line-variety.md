@@ -44,16 +44,22 @@
 | `question` | 問句 | How long have you worked here? |
 
 ### B. 類型由誰決定（程式建議＋AI 可改選；問題盤點後修正）
+- **類型清單**：前端 `src/utils/practiceCue.ts` 與後端 `netlify/shared/practiceCue.ts` 各一份 `PARTNER_LINE_TYPES`（本專案慣例，比照 `learnerLevel`），加測試確認兩份相同（委員會 C-8）
 - **建議類型純函式** `suggestPartnerLineType(patternId, sentenceId, currentType?)`（`src/utils/practiceCue.ts`）：
-  - 固定輪替表（10 格，問句最多 2～3 格，例如 statement, request, question, complaint, news, opinion, correction, question, thanks, joke）
-  - 句子 id 是 `p_<組>_<i>`：取 `i` ＋ `hash(patternId::組)` 當偏移，在輪替表上依序取 → 同一組 10 句保證分散、不同句型的 `p_0_0` 不會都一樣（盤點 P-2）
-  - **不存「換一組次數」**：有 `currentType`（目前已存的類型）時，回傳輪替表上它之後第一個不同的類型；沒有時用基準類型。結果確定、重複呼叫一致、不用新增計數欄位、背景產生與練習畫面算出來一樣（盤點 P-1）
-- **傳送**：`generatePracticeCue(sentenceText, patternText, suggestedType?)` → `ai-text` payload `suggestedType`；`validCuePayload` 只接受表內代碼，其他值當成沒帶；`buildPracticeCuePrompt` 加第 3 個**選填**參數，沒帶時提示詞照舊可用（盤點 P-5，避免注入）
-- 提示詞寫明建議類型；若讓原句接得不自然（例如原句本身是問句、道謝接不上），AI 可改成**最自然的其他類型**，但不可只因方便改回問句
+  - **基準類型**：固定 10 格分配表（問句 2 格，例如 statement, request, question, complaint, news, opinion, correction, question, thanks, joke）；句子 id 是 `p_<組>_<i>`：取 `i` ＋ `hash(patternId::組)` 當偏移 → 同一組 10 句保證分散、不同句型的 `p_0_0` 不會都一樣（盤點 P-2）
+  - **換題**：有 `currentType`（目前已存的類型）時，在**不重複的 9 種類型循環**上取它的下一個（不在分配表上找，避免兩個 question 格位讓循環縮短，Codex C-2）；連續換 8 次會走遍其他 8 種
+  - **不存「換一組次數」**：結果只由 id 與目前類型決定，重複呼叫一致、背景產生與練習畫面算出來一樣（盤點 P-1）
+  - `sentenceId` 格式不符 → 回傳 `undefined`（提示詞不帶建議，AI 自選）；`currentType` 不在清單 → 當成沒有（委員會 C-11）；舊題目第一次換題沒有類型 → 用基準類型（C-12）
+- **傳送**：`generatePracticeCue(sentenceText, patternText, suggestedType?)` → `ai-text` payload `suggestedType`；`validCuePayload` **不改**（不可因表外值讓整筆失敗），在 `ai-text.ts` 另外用 `isPartnerLineType` 過濾，表外值當成沒帶；`buildPracticeCuePrompt` 加第 3 個**選填**參數，函式內也再過濾一次（盤點 P-5、委員會 C-5）
+- 提示詞寫明建議類型；若讓原句接得不自然（例如原句本身是問句、道謝接不上），AI 可改成最自然的其他類型，但**沒有被建議問句時不可改成問句**
 - AI 回傳 `partnerLineType`；後端只收表內代碼，未知值丟掉（題目其他部分照常）
-- **後端正規化**（盤點 P-6）：`partnerLineEn` 以 `?` 結尾、類型卻不是 `question`／`request` → 改成 `question`（避免標籤寫「抱怨」內容卻是問句）
-- **防洩漏答案**（盤點 P-7）：`englishCueUsable` 另外檢查 `partnerLineEn`：依序用到句型片段（`usesPattern`），或和原句相同的字數 ≥ 原句字數 60% → 英文題目不可用（退回中文題目）；提示詞明確禁止對方說覆述原句內容（中英文都是）
-- **對方說只放那句話本身**（盤點 P-10、P-12、P-13）：提示詞要求一句話、英文 ≤ 20 字、中文 ≤ 35 字、不加類型標籤、不加表情符號與外層引號、`partnerLineZh` 完整翻成中文（不夾英文俚語）、反話在中文也要保留反話語氣；`sanitizePracticeCue` 去掉開頭「（抱怨）」「抱怨：」「Complaint:」這類前綴與 emoji
+- **後端正規化**（盤點 P-6，依委員會 C-1 收窄）：`partnerLineEn` 以 `?` 結尾、類型是 `statement`／`correction`／`thanks` → 改成 `question`；`complaint`／`news`／`joke`／`opinion`／`request` 常用反問或修辭問句（Can this scanner get any slower?），保留
+- **防洩漏答案**（盤點 P-7、委員會 C-3、C-6）：
+  - 判斷 `partnerLeaksAnswer(partnerLineEn, 原句, 句型)`：原句 ≥ 5 個字時，和原句相同的字數 ≥ 原句字數 60%，或「依序用到句型片段且相同字數 ≥ 40%」；原句 < 5 個字時，對方說包含整句原句才算。只用到句型（例如 Can you…）但內容不同不算
+  - 洩漏視為**這一輪產生失敗**：`createVerifiedCue` 重新產生（沿用最多 2 輪）；仍洩漏 → 中英文「對方說」與類型**一起移除**，退回只顯示情境（舊資料本來就有這個顯示分支），不會改成用中文念出答案
+  - 提示詞明確禁止對方說覆述原句內容（中英文都是）
+- **對方說只放那句話本身**（盤點 P-10、P-12、P-13）：提示詞要求一句話、英文 ≤ 20 字、中文 ≤ 35 字、不加類型標籤、不加表情符號與外層引號、`partnerLineZh` 完整翻成中文（不夾英文俚語）、反話在中文也要保留反話語氣；`sanitizePracticeCue` 去掉開頭「（抱怨）」「【抱怨】」「抱怨：」「**Complaint:**」這類前綴與 emoji；`partnerLineEn` 超過 25 個字 → 丟掉英文題目（退回中文題目），中文不硬截斷（委員會 C-10）
+- **實際類型的配額**（Codex C-4）：AI 可依自然度改選，所以「實際至少 4 種、問句最多 3 句」**沒有程式保證**；配額要不要變成硬限制（產生後統計、超額重產）交擁有者決定，建議**軟性**（見「需要擁有者決定」）
 - 不把類型傳給 `practiceCueCheck`（`meaningZh` 已完整）
 
 ### C. 存類型（選填欄位；問題盤點後修正）
@@ -66,7 +72,9 @@
 - 新增欄位、不改寫既有資料；舊句子沒有這個欄位時一切照舊
 
 ### C2. 「換一組題目」繞過快取（盤點 P-9，既有問題）
-- 自動模式 idle 畫面按「換一組題目」時，`createCueRequests`（`src/utils/autoReview.ts`）會把 60 秒內成功的結果還回來，拿到同一份題目；換題要繞過快取（或把目前類型放進 key）
+- 自動模式 idle 畫面按「換一組題目」時，`createCueRequests`（`src/utils/autoReview.ts`）會把 60 秒內成功的結果還回來，拿到同一份題目
+- 做法：`requestCue` 加 `force?: boolean`；換題傳 `force: true`，跳過快取讀取、新結果照常寫入快取（不只把類型放進 key，因為類型可能相同；委員會 C-9）
+- **題組內容頁**（`GroupDetailView.tsx`）：展開一句時「對方說」旁也顯示唯讀類型標籤（委員會 C-7，擁有者決定）
 
 ### D. 舊題目（不升版、不批次重刷）
 - `CUE_VERSION` 維持 2：舊題目照常使用；只有新造句、從示範例句加入、按「換一組題目」才用新提示詞
@@ -111,15 +119,39 @@
 | P-17 | 🟡 | 類型要不要傳給品質檢查 | 不傳（B） |
 - 已確認沒有問題：快取鍵只用文字、錄音在 `onended` 之後才開始、維持複習／熟練度／圖片寫入都以 `{...s}` 保留新欄位、`extract-batch` 不共用這段提示詞、提示詞長度約 1,900～2,500 字遠低於 Groq 上限 6,000 字、沒有既有測試鎖住「例如問句」
 
-## 需要擁有者決定（草案，委員會後定稿）
-1. 熟練度 500 以上、英文「對方說」文字隱藏時，類型標籤要不要也隱藏？建議：**顯示**（標籤不洩漏答案用字，又能補 TTS 念不出的反話語氣）
+## 委員會第一輪（2026-12-21）
+- 有回覆：Gemini 3.8 Flash、DeepSeek v4.1 Flash、Codex（3 條行內 🟠）
+- 失敗：Nemotron（400）、Poolside（404，已下架）、Grok（402，OpenRouter 額度不足）
+| 編號 | 來源 | 意見 | 處理 |
+|---|---|---|---|
+| C-1 | Gemini | `?` 正規化會把反問式抱怨、消息、玩笑洗回問句 | 採納，只改 statement／correction／thanks |
+| C-2 | Codex 🟠 | 輪替表兩個 question 格位讓換題循環縮短 | 採納，換題改用不重複 9 種循環 |
+| C-3 | Codex 🟠 | 英文對方說洩漏時，中文對方說照樣念出答案 | 採納，洩漏＝產生失敗，最後中英文一起移除 |
+| C-4 | Codex 🟠 | 實際類型配額沒有程式保證 | 交擁有者決定（問題 3） |
+| C-5 | DeepSeek | `validCuePayload` 不可因表外值整筆失敗 | 採納，在 `ai-text.ts` 另外過濾 |
+| C-6 | DeepSeek、Gemini | 洩漏檢查用 `usesPattern` 太嚴、短句容易誤判 | 採納，改成重疊比例＋短句只看整句 |
+| C-7 | Gemini、DeepSeek | 題組內容頁沒寫要不要顯示標籤 | 交擁有者決定（問題 2），建議顯示 |
+| C-8 | DeepSeek | 類型清單前後端各一份會漂移 | 採納，兩份＋一致性測試 |
+| C-9 | DeepSeek | 換題繞過快取的做法 | 採納 `force` |
+| C-10 | DeepSeek | 字數只靠提示詞 | 部分採納：英文超過 25 字丟英文題目 |
+| C-11、C-12 | DeepSeek | id 格式不符、舊題目沒有類型 | 採納 |
+| C-13 | Gemini | 寫入 undefined 會讓 Firestore 拋錯 | 已處理（不放 key；且 `firebase.ts` 有 `ignoreUndefinedProperties`） |
+| C-14 | Gemini | 非問句讓品質檢查失敗、第 2 輪拖到自動練習 30 秒逾時 | 部分成立：洩漏重產會多一輪；列 👀 觀察，自動練習已預先產生下一句 |
+- 駁回：DeepSeek 建議中文對方說不檢查洩漏（`meaningZh` 本來就顯示）——Codex C-3 指出中文模式會**朗讀**對方說，聽到的是英文原句的翻譯仍等於提示答案結構，維持中英文一起移除
+
+## 需要擁有者決定
+1. 熟練度 500 以上、英文「對方說」文字隱藏時，類型標籤要不要也隱藏？建議：**顯示**（標籤不洩漏答案用字，又能補 TTS 念不出的反話語氣；Gemini、DeepSeek 同意）
+2. 題組內容頁要不要也顯示類型標籤？建議：**顯示**（唯讀，方便檢查類型分布）
+3. AI 依自然度改選類型時，「一組至少 4 種、問句最多 3 句」是硬限制還是軟目標？建議：**軟目標**：程式建議＋「沒被建議不可改成問句」＋正規化已大幅壓低問句；硬限制要在產生後跨句統計、超額重產，會增加 AI 呼叫與等待，且同一組 10 句是不同時間各自產生，很難統計
 
 ## 驗收條件
 1. 提示詞不再寫「例如問句」；列出全部類型與一行定義；含「不可包含原句內容或答案」、一句話與字數上限、不加標籤／emoji／外層引號；示範例子不是問句；擁有者案例（「一本書」反例）保留（✅ 提示詞測試）
 2. `buildPracticeCuePrompt` 沒帶建議類型時仍可用；帶表外值時被忽略（✅）
 3. `suggestPartnerLineType`：任一句型任一組 10 句至少 4 種類型、問句最多 3 句；有目前類型時回傳不同的類型；同樣輸入結果相同；不同句型的同一個 id 不全相同（✅ 純函式）
 4. 後端：只收表內 `partnerLineType`，未知值丟掉不讓題目失敗；`?` 結尾正規化成 question；沒有 `partnerLineZh` 時不輸出類型；去掉類型前綴與 emoji（✅）
-5. `englishCueUsable`：對方說依序用到句型、或和原句相同字數 ≥ 60% → 不可用（✅）
+5. `partnerLeaksAnswer`：原句 ≥ 5 字時相同字數 ≥ 60%、或用到句型且 ≥ 40% → 洩漏；只用到句型但內容不同 → 不算；原句 < 5 字時只有包含整句才算；`createVerifiedCue` 遇到洩漏會重產，仍洩漏時中英文對方說與類型都移除（✅）
+5b. 後端正規化：statement／correction／thanks 以 `?` 結尾 → question；complaint、news、joke、opinion、request 以 `?` 結尾保留；英文對方說超過 25 字丟英文題目（✅）
+5c. `suggestPartnerLineType` 換題：同一句連續換 8 次走遍其他 8 種類型；id 格式不符回傳 undefined；前後端類型清單相同（✅）
 6. 前端路徑：英文題目可用與不可用兩種情況，`generateAndSavePracticeCue` 都保留類型（✅ 以替身測試）
 7. `applyCueToSentence`：有類型且有 `partnerLineZh` 才寫；新題目沒有類型時移除舊類型；保留熟練度、排程、圖片等其他欄位；沒有類型時不出現這個 key（✅）
 8. 練習畫面標籤只從 `cue` 讀；題目語音（`promptTexts`、`prefetchSpeech`）不含類型（✅ 原始碼檢查＋既有 `promptAudioPartnerOnly` 測試）
@@ -155,3 +187,4 @@
 
 ## 進度紀錄
 - 2026-12-21：建立規劃文件
+- 2026-12-21：問題盤點 5 個子代理（17 條，全部寫進做法）；開草稿 PR #69；委員會第一輪（Gemini、DeepSeek 有回覆，3 位失敗）＋Codex 3 條 🟠，整合進規劃
