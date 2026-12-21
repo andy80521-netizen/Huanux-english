@@ -64,23 +64,25 @@
 ### B. 自動跟讀：安靜但麥克風正常時照常開始（F2）
 - **介面不變**：`waitForMicLive` 照舊回傳 `'live' | 'timeout' | 'cancelled'`；新增選填 `onDetail?: (d: MicLiveDetail) => void`，逾時時回報 `reason` 與統計。三個畫面、`tests/micSession.test.ts`「三個畫面接線」與 `tests/autoReviewFixes.test.ts:72` 的原文斷言都不用改（盤點 P-6、R-1）
 - 逾時原因分三種，**只看逾時前最近的視窗**（Codex 第 2 輪 🔴，避免用早已失效的樣本放行），依優先順序判斷：
-  1. `stalled`：最後的 state 不是 running，或最近 300ms（`now()`）內沒有任何新樣本
+  1. `stalled`：最後的 state 不是 running，或最近 `max(300ms, 已觀察到的最大新樣本間隔 × 1.5)`（`now()`）內沒有任何新樣本（退回判斷 N-2：固定 300ms 會讓每 500ms 才更新的正常麥克風約 40% 被判 stalled）
   2. `zero`：最近 500ms 內的新樣本全是完全零（≤ -200 dBFS）
   3. `quiet`：其他（最近有新樣本、有非零但沒超過 -80 dBFS）
   - 例：前 100ms 有 -95 dBFS、之後凍住到逾時 → `stalled`；前段非零、後段持續數位零 → `zero`
 - 決策抽成純函式 `shouldContinueOnMicTimeout({ reason, handleConfirmed, startedByTap })`（`src/utils/autoShadowing.ts`）：
   - `quiet` 且（這支麥克風**已確認**，或這一句是**使用者點擊開始**的）→ 照常播原音、錄音（同手動）
   - `zero`、`stalled`，或 `quiet` 但既沒確認也不是點擊開始 → 維持 `stopAuto('mic')`
-- **「已確認」記在 `MicHandle` 上**（`micSession.ts` 的 `WeakSet<MicHandle>`，`markConfirmed`／`isConfirmed`／`clearConfirmed`）（盤點 P-1、R-4）：
+- **「已確認」記在 `MicHandle` 上**（`micSession.ts` 的 `WeakMap<MicHandle, { confirmed: boolean; epoch: number }>`，`markConfirmed`／`isConfirmed`／`clearConfirmed`／`confirmEpoch`；監聽在 handle 被 dispose 時移除）（盤點 P-1、R-4）：
   - 來源一：`waitForMicLive` 回傳 live
   - 來源二：用這支麥克風錄完一句，`voicedMsRef ≥ SILENT_VOICED_MS`（真的錄到人聲；安靜房間第 1 句之後就能確認，盤點 🔴 P-1）
   - **確認世代**（Codex 第 2 輪 🔴）：每個 handle 有一個「確認世代」數字，清除確認時 +1；開始錄音時記下當時的世代，`onstop` 只有世代沒變才用來源二標記。錄音中途 mute／unmute 或中斷過，中斷前的人聲不能拿來重新確認
   - 重開麥克風＝新的 handle，自然沒有確認
   - 音軌 `mute`／`unmute`、AudioContext `statechange` 離開 running、C 等 unmute 後沿用 → 清掉確認（unmute 後可能重新暖機，盤點 🟠 P-3）；trace 記清掉的原因
+- **點擊開始的判定**（退回判斷 N-1）：`handleAutoStart`（含「點一下繼續」）在 `session.begin` 之後記下這個場次的**第 1 個作答編號**；`handleStart` 只有在 `autoKey` 等於它時才算點擊開始（純函式 `isTapStartedAttempt(firstKey, autoKey)`）。不用「點擊旗標」ref，避免沒被用掉的旗標讓之後自動換句的那一句被當成點擊；`begin` 先 `goTo` 跳過已精熟句子再由換句 effect 開始，仍是同一個第 1 個作答，正確算點擊
 - **點擊開始**：自動跟讀第 1 句（`handleAutoStart`）與「點一下繼續」是使用者點擊；此時麥克風已在掛載時預先暖機（`useMicSession`），風險與手動模式相同（擁有者已接受手動逾時照常開始）。避免安靜房間「停 → 點繼續 → 又停」的循環（盤點 🔴 P-1）
 - B 照常開始時：原音在逾時 1.5 秒＋`PLAYBACK_LEAD_MS` 後才播，`recordingStartTimeRef` 在播放時才設，**流暢度不受影響**（與手動一致）；不呼叫 `stopAuto` 時 `isCancelled` 仍只由 `startCancelRef` 與換句控制
 - 真的錄到數位零時，既有「沒有聲音」判斷（`SILENT_VOICED_MS`、連續 `AUTO_SILENT_STOP` 句就停止）仍會擋下，不送評分；`zero` 會直接走 `stopAuto('mic')`，不會被誤報成「沒有聲音」（ai-lessons 第 81 行）
 - 手動跟讀、語言模型練習、複述的逾時處理**不變**
+- **已知限制**（退回判斷 N-3）：iOS 暖機或降噪的「近零」（約 -90～-140 dBFS）與安靜房間的背景在數值上分不開，只有完全零（≤ -200 dBFS）能判成 `zero`。所以「已確認或點擊開始」後，若麥克風靜默失效但音軌與 context 都正常，會先錄 2 句、以「沒有偵測到聲音」停止（不送評分）。這種情況需要系統打斷才會發生；D 的紀錄會記下 dB，之後可依實測再調門檻
 
 ### C. 麥克風短暫 muted 時不立刻重開（F3）
 - `micSession.ts` `acquire()`：目前的 handle 音軌是 live、enabled，只是 `muted`，且 context 沒有 closed → 最多等 1 秒 `unmute`；恢復就沿用（並清掉「已確認」），逾時才照舊丟棄重開
@@ -103,9 +105,10 @@
 1b. `waitForMicLive`：高音量累積途中凍住 400ms 再恢復 → 不可在恢復當下判定 live，需重新累積（✅）
 2. `waitForMicLive`：`currentTime` 完全不動（凍住）、音量很高 → timeout，`onDetail` 原因 `stalled`（✅）
 3. `waitForMicLive`：running、時間正常前進、-95 dBFS → timeout、原因 `quiet`；全是完全零 → 原因 `zero`；統計含最大／最小 dB、新樣本比例、完全零比例（✅）
-3b. 轉態：前 100ms -95 dBFS 之後凍住到逾時 → `stalled`；前段 -95 dBFS、最後 500ms 全零 → `zero`（✅）
+3b. 轉態：前 100ms -95 dBFS 之後凍住到逾時 → `stalled`；前段 -95 dBFS、最後 500ms 全零 → `zero`；`currentTime` 每 500ms 更新＋-95 dBFS → `quiet`（不是 stalled）（✅）
 4. `micSession.test.ts` 既有 `waitForMicLive` 測試與三個畫面接線測試全數不改照樣通過（✅）
 5. `shouldContinueOnMicTimeout`：`quiet`＋已確認 → 繼續；`quiet`＋點擊開始 → 繼續；`quiet`＋兩者皆否 → 停止；`zero`、`stalled` → 停止；並以原始碼檢查確認 `ShadowingPracticeView` 的 waitLive 逾時分支真的呼叫它（✅）
+5c. `isTapStartedAttempt`：場次第 1 個作答 → 是；同場次之後的作答 → 否；新場次（點一下繼續）的第 1 個 → 是；並以原始碼檢查確認 `handleAutoStart` 記下編號、waitLive 分支用它決定 `startedByTap`（✅）
 5b. 「已確認」：handle A 確認後換成新的 handle B，B 是未確認；清除後是未確認；「開始錄音 → 錄到人聲 → 清除確認 → onstop（世代已變）」不會被重新確認（✅）
 6. `acquire()`（假的 track 事件）：
    - 6a. 音軌 muted、1 秒內 unmute → 沿用同一個 handle，不呼叫 getUserMedia，回報「等 unmute 後沿用」（✅）
@@ -153,6 +156,7 @@
 
 ## 進度紀錄
 - 2026-12-21：建立診斷文件；請擁有者提供診斷紀錄
+- 2026-12-22：退回判斷第 1 輪（全新子代理）：盤點與 Codex 意見都已處理；新增 N-1 點擊判定、N-2 stalled 視窗、N-3 近零（列已知限制）3 條 🟠，已寫進做法
 - 2026-12-22：Codex 第 2 輪 3 條 🔴＋1 條 🟠（漂移檢查時機、確認世代、分類視窗、6b 驗收）全部採納
 - 2026-12-22：委員會（Gemini Lite、DeepSeek）採納 DeepSeek「漂移判斷停滯」；Gemini 建議回傳物件未採納（會打破原始碼檢查測試與兩個畫面的型別，改用 onDetail）
 - 2026-12-22：問題盤點 3 個子代理（11 條，全部寫進做法）；送委員會
