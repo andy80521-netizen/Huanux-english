@@ -54,7 +54,7 @@
 
 ### A. 修正 `waitForMicLive` 遇到「時間沒前進」就歸零（F1）
 - `src/utils/micSession.ts`：`audioTime` 沒前進的樣本**跳過**，不清掉累積；只有「新樣本低於門檻」或「AudioContext 不是 running」才歸零
-- 停滯期限用**實際時間 `now()`** 量：`audioTime` 連續 `stallMs`（預設 300ms）沒前進 → 歸零（真的凍住時不會靠舊資料通過；盤點 P-4）
+- 停滯用**實際時間與音訊時間的漂移**判斷（DeepSeek）：累積期間 `(now() 經過) − (audioTime 經過) > stallMs`（預設 300ms）→ 視為中途凍住、重新累積。不用「距上次前進 300ms 就歸零」，否則 `currentTime` 若每 500ms 才跳一次會永遠判定不到（盤點 P-4）
 - 累積仍以音訊時間計算（第一個與最新一個高於門檻的新樣本差 ≥ `stableMs`）
 
 ### B. 自動跟讀：安靜但麥克風正常時照常開始（F2）
@@ -93,7 +93,7 @@
 
 ## 驗收條件
 「修改前會失敗」的是 1、3、5、6a、6b、6c；2、6d 是回歸保護
-1. `waitForMicLive`：running、-40 dBFS、輪詢 20ms，`currentTime` 每 40ms、100ms 跳一次 → live（✅）
+1. `waitForMicLive`：running、-40 dBFS、輪詢 20ms，`currentTime` 每 40ms、100ms、500ms 跳一次 → live（✅）
 2. `waitForMicLive`：`currentTime` 完全不動（凍住）、音量很高 → timeout，`onDetail` 原因 `stalled`（✅）
 3. `waitForMicLive`：running、時間正常前進、-95 dBFS → timeout、原因 `quiet`；全是完全零 → 原因 `zero`；統計含最大／最小 dB、新樣本比例、完全零比例（✅）
 4. `micSession.test.ts` 既有 `waitForMicLive` 測試與三個畫面接線測試全數不改照樣通過（✅）
@@ -144,5 +144,6 @@
 
 ## 進度紀錄
 - 2026-12-21：建立診斷文件；請擁有者提供診斷紀錄
+- 2026-12-22：委員會（Gemini Lite、DeepSeek）採納 DeepSeek「漂移判斷停滯」；Gemini 建議回傳物件未採納（會打破原始碼檢查測試與兩個畫面的型別，改用 onDetail）
 - 2026-12-22：問題盤點 3 個子代理（11 條，全部寫進做法）；送委員會
 - 2026-12-21：子代理 4 個、委員會、Codex 完成調查，結果見上方「調查結果」；等擁有者決定修法
