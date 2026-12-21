@@ -26,6 +26,19 @@ export function firstAutoIndex(list: AutoSentence[], from: number): number {
 /** from 之後（不含）第一句要練的；沒有回傳 -1 */
 export const nextAutoIndex = (list: AutoSentence[], from: number) => firstAutoIndex(list, from + 1);
 
+/**
+ * 自動跟讀「麥克風收音確認逾時」時要不要照常開始（docs/plans/auto-shadow-mic-stop.md B）：
+ * 只有「安靜」（running、時間有前進、只是沒超過門檻）且（這支麥克風已確認過收音，或這一句是使用者點擊開始）才繼續；
+ * 完全零、凍住、沒有原因 → 停止，請使用者點一下繼續
+ */
+export function shouldContinueOnMicTimeout(o: {
+    reason: 'quiet' | 'zero' | 'stalled' | undefined;
+    handleConfirmed: boolean;
+    startedByTap: boolean;
+}): boolean {
+    return o.reason === 'quiet' && (o.handleConfirmed || o.startedByTap);
+}
+
 export type AutoStopReason = 'user' | 'end' | 'silent' | 'hidden' | 'navigate' | 'mic' | 'prepare' | 'scoreError' | 'none-left';
 export type AutoPhase = 'off' | 'waiting' | 'practicing' | 'reviewing' | 'countdown';
 
@@ -66,6 +79,8 @@ export function createAutoSession(deps: AutoDeps) {
     let generation = 0;
     let session = 0;
     let attemptSeq = 0;
+    /** 這個場次的第 1 個作答＝使用者點擊開始的那一句（按「自動跟讀」或「點一下繼續」） */
+    let firstKey: string | null = null;
     let pendingId: string | null = null;
     let current: { key: string; id: string; index: number } | null = null;
     let advancedFor: string | null = null;
@@ -150,6 +165,7 @@ export function createAutoSession(deps: AutoDeps) {
             silentStreak = 0;
             stopReason = null;
             current = null;
+            firstKey = null;
             advancedFor = null;
             const list = deps.getSentences();
             const idx = firstAutoIndex(list, currentIndex);
@@ -184,6 +200,7 @@ export function createAutoSession(deps: AutoDeps) {
             const key = `${session}:${attemptSeq}`;
             current = { key, id, index: list.findIndex(s => s.id === id) };
             attemptInfo.set(key, { id, index: current.index, session });
+            if (firstKey === null) firstKey = key;
             advancedFor = null;
             phase = 'practicing';
             emit();
@@ -254,6 +271,9 @@ export function createAutoSession(deps: AutoDeps) {
             if (!active) return;
             finish(reason);
         },
+
+        /** 是不是這個場次的第 1 個作答（點擊開始的那一句）；場次結束後一律 false */
+        isFirstAttempt: (key: string | null) => active && key !== null && key === firstKey,
 
         isActive: () => active,
         phase: () => phase,
