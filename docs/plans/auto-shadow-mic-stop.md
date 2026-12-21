@@ -54,41 +54,60 @@
 
 ### A. 修正 `waitForMicLive` 遇到「時間沒前進」就歸零（F1）
 - `src/utils/micSession.ts`：`audioTime` 沒前進的樣本**跳過**，不清掉累積；只有「新樣本低於門檻」或「AudioContext 不是 running」才歸零
-- 加停滯期限：`audioTime` 連續 `stallMs`（預設 300ms）沒前進 → 歸零（真的凍住時不會靠舊資料通過）
+- 停滯期限用**實際時間 `now()`** 量：`audioTime` 連續 `stallMs`（預設 300ms）沒前進 → 歸零（真的凍住時不會靠舊資料通過；盤點 P-4）
 - 累積仍以音訊時間計算（第一個與最新一個高於門檻的新樣本差 ≥ `stableMs`）
 
 ### B. 自動跟讀：安靜但麥克風正常時照常開始（F2）
-- `waitForMicLive` 回傳加上原因：逾時時區分 `quiet`（running、時間有前進、只是沒超過 -80 dBFS）與 `stalled`（不是 running，或時間幾乎沒前進）；保留舊的 `'live' | 'timeout' | 'cancelled'` 呼叫方式不變（新增選填的詳細結果，或回傳物件另加函式，實作時擇一並寫進測試）
-- `ShadowingPracticeView` 自動模式逾時：
-  - `quiet` 且**這支麥克風本場次曾經確認收音過**（同一個 `MicHandle` 曾回傳 live；`KEEP_MIC_OPEN` 下第 2 句起都符合）→ 照常播原音、錄音（同手動）
-  - 其他（`stalled`、或這支麥克風從沒確認過，例如剛重開）→ 維持 `stopAuto('mic')`
-- 真的錄到數位零時，既有「沒有聲音」判斷（`SILENT_VOICED_MS`、連續 `AUTO_SILENT_STOP` 句就停止）仍會擋下，不送評分
-- 手動跟讀、語言模型練習、複述的行為**不變**
+- **介面不變**：`waitForMicLive` 照舊回傳 `'live' | 'timeout' | 'cancelled'`；新增選填 `onDetail?: (d: MicLiveDetail) => void`，逾時時回報 `reason` 與統計。三個畫面、`tests/micSession.test.ts`「三個畫面接線」與 `tests/autoReviewFixes.test.ts:72` 的原文斷言都不用改（盤點 P-6、R-1）
+- 逾時原因分三種（以 `now()` 判斷時間是否前進）：
+  - `quiet`：running、`audioTime` 有前進、有非零但低於 -80 dBFS 的樣本
+  - `zero`：running、時間有前進，但新樣本全是完全零（≤ -200 dBFS）→ 麥克風沒在收音
+  - `stalled`：不是 running，或 `audioTime` 幾乎沒前進
+- 決策抽成純函式 `shouldContinueOnMicTimeout({ reason, handleConfirmed, startedByTap })`（`src/utils/autoShadowing.ts`）：
+  - `quiet` 且（這支麥克風**已確認**，或這一句是**使用者點擊開始**的）→ 照常播原音、錄音（同手動）
+  - `zero`、`stalled`，或 `quiet` 但既沒確認也不是點擊開始 → 維持 `stopAuto('mic')`
+- **「已確認」記在 `MicHandle` 上**（`micSession.ts` 的 `WeakSet<MicHandle>`，`markConfirmed`／`isConfirmed`／`clearConfirmed`）（盤點 P-1、R-4）：
+  - 來源一：`waitForMicLive` 回傳 live
+  - 來源二：用這支麥克風錄完一句，`voicedMsRef ≥ SILENT_VOICED_MS`（真的錄到人聲；安靜房間第 1 句之後就能確認，盤點 🔴 P-1）
+  - 重開麥克風＝新的 handle，自然沒有確認
+  - 音軌 `mute`／`unmute`、AudioContext `statechange` 離開 running、C 等 unmute 後沿用 → 清掉確認（unmute 後可能重新暖機，盤點 🟠 P-3）；trace 記清掉的原因
+- **點擊開始**：自動跟讀第 1 句（`handleAutoStart`）與「點一下繼續」是使用者點擊；此時麥克風已在掛載時預先暖機（`useMicSession`），風險與手動模式相同（擁有者已接受手動逾時照常開始）。避免安靜房間「停 → 點繼續 → 又停」的循環（盤點 🔴 P-1）
+- B 照常開始時：原音在逾時 1.5 秒＋`PLAYBACK_LEAD_MS` 後才播，`recordingStartTimeRef` 在播放時才設，**流暢度不受影響**（與手動一致）；不呼叫 `stopAuto` 時 `isCancelled` 仍只由 `startCancelRef` 與換句控制
+- 真的錄到數位零時，既有「沒有聲音」判斷（`SILENT_VOICED_MS`、連續 `AUTO_SILENT_STOP` 句就停止）仍會擋下，不送評分；`zero` 會直接走 `stopAuto('mic')`，不會被誤報成「沒有聲音」（ai-lessons 第 81 行）
+- 手動跟讀、語言模型練習、複述的逾時處理**不變**
 
 ### C. 麥克風短暫 muted 時不立刻重開（F3）
-- `micSession.ts` `acquire()`：目前的 handle 音軌是 live、enabled，只是 `muted`，且 context 沒有 closed → 最多等 1 秒 `unmute`；恢復就沿用，逾時才照舊丟棄重開
-- `usable()` 的其他條件（ended、closed）不變
-- 影響範圍：跟讀、語言模型練習、複述都用同一個 `acquire()`，需確認三處沒有回歸
+- `micSession.ts` `acquire()`：目前的 handle 音軌是 live、enabled，只是 `muted`，且 context 沒有 closed → 最多等 1 秒 `unmute`；恢復就沿用（並清掉「已確認」），逾時才照舊丟棄重開
+- **等待放在 `pending` 裡**、記下 `generation`：等待中再呼叫 `acquire()` 拿到同一個 pending，不會重複開麥克風；等待中 `release()` → 等待結束時丟 `MicReleasedError`、不呼叫 `getUserMedia`；等不到就在同一個 pending 裡接著重開（盤點 🟠 P-2）
+- 先掛 `unmute` 監聽、**再檢查一次 `muted`**，避免中間剛好 unmute 而白等 1 秒（盤點 🟡）
+- `acquire()` 對呼叫端回報來源（沿用／等 unmute 後沿用／重開＋原因），給 D 與 B 使用
+- 影響：三個畫面在音軌 muted 時，按下錄音最多晚 1 秒開始（顯示「準備中…」）；1 秒內沒恢復才重開，總時間比現在多 1 秒（盤點 P-3）
 
 ### D. 診斷紀錄補足（F4）
-- `waitForMicLive` 逾時時回傳統計：樣本數、新樣本比例、最大／最小 dB、最大 `audioTime` 間隔、最後的 context 狀態
+- `onDetail` 統計：樣本數、新樣本比例、最大／最小 dB、完全零樣本比例、最大 `audioTime` 間隔、最後的 context 狀態、原因
 - `ShadowingPracticeView` 寫進 trace（「複製診斷紀錄」看得到）：
-  - 收音確認結果與上述統計（live 也寫毫秒數）
-  - `acquire()` 是沿用、等 unmute 後沿用、還是重開（原因：muted 逾時／ended／closed）
+  - 收音確認結果與統計（live 也寫毫秒數）、B 的決策與依據（已確認／點擊開始）
+  - `acquire()` 來源；「已確認」被清掉的原因
   - M1 恢復前後的 context 狀態；M2 的觸發來源（ended／onerror／onstop 時音軌已 ended）
 - 不記音訊內容；trace 單筆字數加上限
 
 ## 驗收條件
-1. `waitForMicLive`：running、-40 dBFS、輪詢 20ms，`currentTime` 每 40ms、100ms 跳一次 → 回傳 live（✅ 修改前會失敗）
-2. `waitForMicLive`：`currentTime` 完全不動（凍住）、音量很高 → timeout，原因 `stalled`（✅）
-3. `waitForMicLive`：running、時間正常前進、-95 dBFS → timeout，原因 `quiet`；統計含最大／最小 dB 與新樣本比例（✅）
-4. `waitForMicLive`：既有測試全數不改照樣通過（✅）
-5. 自動跟讀逾時決策（抽成純函式）：`quiet`＋曾確認收音 → 繼續；`quiet`＋沒確認過 → 停止；`stalled` → 停止（✅）
-6. `acquire()`：音軌 muted、1 秒內 unmute → 沿用同一個 handle，不呼叫 getUserMedia；1 秒內沒 unmute → 重開；ended → 立刻重開（✅ 假的 track 事件）
-7. 手動跟讀、語言模型練習、複述的逾時處理不變（✅ 既有測試＋原始碼檢查）
-8. trace 有收音結果與統計、acquire 來源、M1／M2 細節（✅ 原始碼檢查）
+「修改前會失敗」的是 1、3、5、6a、6b、6c；2、6d 是回歸保護
+1. `waitForMicLive`：running、-40 dBFS、輪詢 20ms，`currentTime` 每 40ms、100ms 跳一次 → live（✅）
+2. `waitForMicLive`：`currentTime` 完全不動（凍住）、音量很高 → timeout，`onDetail` 原因 `stalled`（✅）
+3. `waitForMicLive`：running、時間正常前進、-95 dBFS → timeout、原因 `quiet`；全是完全零 → 原因 `zero`；統計含最大／最小 dB、新樣本比例、完全零比例（✅）
+4. `micSession.test.ts` 既有 `waitForMicLive` 測試與三個畫面接線測試全數不改照樣通過（✅）
+5. `shouldContinueOnMicTimeout`：`quiet`＋已確認 → 繼續；`quiet`＋點擊開始 → 繼續；`quiet`＋兩者皆否 → 停止；`zero`、`stalled` → 停止；並以原始碼檢查確認 `ShadowingPracticeView` 的 waitLive 逾時分支真的呼叫它（✅）
+5b. 「已確認」：handle A 確認後換成新的 handle B，B 是未確認；清除後是未確認（✅）
+6. `acquire()`（假的 track 事件）：
+   - 6a. 音軌 muted、1 秒內 unmute → 沿用同一個 handle，不呼叫 getUserMedia，回報「等 unmute 後沿用」（✅）
+   - 6b. muted 時同時呼叫兩次 → 只呼叫一次 getUserMedia（✅）
+   - 6c. 等待中 release → 拋 `MicReleasedError`，不呼叫 getUserMedia（✅）
+   - 6d. 1 秒內沒 unmute → 重開；ended → 立刻重開（✅）
+7. 手動跟讀、語言模型練習、複述的**逾時處理**不變；muted 時開始錄音最多晚 1 秒（✅ 既有測試＋👀）
+8. trace 有收音結果與統計、B 的決策、acquire 來源、確認被清掉的原因、M1／M2 細節（✅ 原始碼檢查）
 9. 👀 iPhone 安靜房間自動跟讀連續 20 句，不再出現「麥克風暫停了」；戴與不戴耳機各一次
-10. 👀 手動跟讀、語言模型自動練習各做幾句，行為和以前一樣
+10. 👀 手動跟讀、語言模型自動練習、複述各做幾句，行為和以前一樣
 
 ## 手動試用步驟
 1. 預覽網站用 Email 測試帳號登入，進一份教材的跟讀，開自動跟讀
@@ -98,6 +117,7 @@
 
 ## 不要做的事
 - 不改「沒有聲音」的門檻、不改手動模式逾時行為
+- 語言模型自動練習在安靜房間的同類問題（`isMicSignal` 也用 -80 dBFS）**已知仍存在，另案處理**，不屬於這次的回歸（盤點 🟡）
 - 不關掉 iOS 的回音消除／降噪（會改變音訊路徑，WebKit 有聲音改從聽筒出的回報）
 
 ## 資料相容與備份（改到 Firestore 資料結構時必填）
@@ -106,9 +126,23 @@
 ## 新增套件（若有，需擁有者核准）
 無
 
+## 問題盤點結果（2026-12-22，3 個子代理：前端時序、iPhone、回歸）
+共 16 條，去重後 11 條，對照程式碼後全部成立，已寫進做法：
+| 編號 | 嚴重度 | 問題 | 處理 |
+|---|---|---|---|
+| P-1 | 🔴 | 「曾確認」只靠 live，安靜房間永遠不成立 → 第 1 句停、點繼續又停（兩個子代理） | 錄到人聲也算確認；點擊開始的那一句比照手動（B） |
+| P-2 | 🟠 | C 的等待不在 pending 裡、沒檢查世代 → 重複開麥克風、release 後回傳已關閉的 handle（兩個子代理） | 等待放進 pending＋世代檢查（C） |
+| P-3 | 🟠 | 「已確認」沒有失效，unmute 後重新暖機會吃掉句首 | 記在 handle 上，mute／unmute／statechange 清除（B） |
+| P-4 | 🟠 | 麥克風停在完全零但 running，會被誤報成「沒有聲音」 | 新增 `zero` 原因 → 停止（B） |
+| P-5 | 🟠 | C 會讓三個畫面 muted 時多等 1 秒，規劃寫「不變」不準確 | 改寫驗收 7 |
+| R-1 | 🟠 | 改函式名稱或回傳物件會打破原始碼檢查測試與型別 | 介面不變，改用 `onDetail`（B） |
+| R-4 | 🟠 | 「已確認」若是每頁一個 boolean，重開後還是 true | `WeakSet<MicHandle>`，驗收 5b |
+| 其他 | 🟡 | 停滯用 `now()` 量；B 不影響流暢度；先掛監聽再查 muted；語言模型同類問題另案；驗收哪些修改前會失敗 | 都已寫進做法或驗收 |
+
 ## 決策紀錄
 - 2026-12-22：擁有者同意修法 A～D、級別中
 
 ## 進度紀錄
 - 2026-12-21：建立診斷文件；請擁有者提供診斷紀錄
+- 2026-12-22：問題盤點 3 個子代理（11 條，全部寫進做法）；送委員會
 - 2026-12-21：子代理 4 個、委員會、Codex 完成調查，結果見上方「調查結果」；等擁有者決定修法
