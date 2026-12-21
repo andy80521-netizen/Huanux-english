@@ -105,7 +105,7 @@
 1b. `waitForMicLive`：高音量累積途中凍住 400ms 再恢復 → 不可在恢復當下判定 live，需重新累積（✅）
 2. `waitForMicLive`：`currentTime` 完全不動（凍住）、音量很高 → timeout，`onDetail` 原因 `stalled`（✅）
 3. `waitForMicLive`：running、時間正常前進、-95 dBFS → timeout、原因 `quiet`；全是完全零 → 原因 `zero`；統計含最大／最小 dB、新樣本比例、完全零比例（✅）
-3b. 轉態：前 100ms -95 dBFS 之後凍住到逾時 → `stalled`；前段 -95 dBFS、最後 500ms 全零 → `zero`；`currentTime` 每 500ms 更新＋-95 dBFS → `quiet`（不是 stalled）（✅）
+3b. 轉態：前 100ms -95 dBFS 之後凍住到逾時 → `stalled`；前段 -95 dBFS、最後 500ms 全零 → `zero`；`currentTime` 每 500ms 更新（新樣本在 100、600、1100ms，逾時時距上次更新 400ms）＋-95 dBFS → `quiet`（不是 stalled），且 `shouldContinueOnMicTimeout` 對已確認或點擊開始回傳繼續（✅）
 4. `micSession.test.ts` 既有 `waitForMicLive` 測試與三個畫面接線測試全數不改照樣通過（✅）
 5. `shouldContinueOnMicTimeout`：`quiet`＋已確認 → 繼續；`quiet`＋點擊開始 → 繼續；`quiet`＋兩者皆否 → 停止；`zero`、`stalled` → 停止；並以原始碼檢查確認 `ShadowingPracticeView` 的 waitLive 逾時分支真的呼叫它（✅）
 5c. `isTapStartedAttempt`：場次第 1 個作答 → 是；同場次之後的作答 → 否；新場次（點一下繼續）的第 1 個 → 是；並以原始碼檢查確認 `handleAutoStart` 記下編號、waitLive 分支用它決定 `startedByTap`（✅）
@@ -156,6 +156,7 @@
 
 ## 進度紀錄
 - 2026-12-21：建立診斷文件；請擁有者提供診斷紀錄
+- 2026-12-22：Codex 第 3 輪（只看修改）：前 4 條沒有再提；新增 1 條 🟠「固定 300ms 視窗誤判 500ms 更新」＝退回判斷 N-2，已用動態視窗處理，驗收 3b 補上 Codex 的相位案例
 - 2026-12-22：退回判斷第 1 輪（全新子代理）：盤點與 Codex 意見都已處理；新增 N-1 點擊判定、N-2 stalled 視窗、N-3 近零（列已知限制）3 條 🟠，已寫進做法
 - 2026-12-22：Codex 第 2 輪 3 條 🔴＋1 條 🟠（漂移檢查時機、確認世代、分類視窗、6b 驗收）全部採納
 - 2026-12-22：委員會（Gemini Lite、DeepSeek）採納 DeepSeek「漂移判斷停滯」；Gemini 建議回傳物件未採納（會打破原始碼檢查測試與兩個畫面的型別，改用 onDetail）
