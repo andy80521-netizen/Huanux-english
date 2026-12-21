@@ -393,3 +393,24 @@ describe('D：診斷紀錄（驗收 8）', () => {
     expect(src).toContain('恢復後');
   });
 });
+
+describe('審查第 1 輪（子代理 🟡）', () => {
+  it('暫停期間不算進新樣本間隔：0～200ms 正常、200～900ms suspended、恢復後一個新樣本就凍住 → stalled', async () => {
+    const at = (t: number): MicSample => {
+      if (t < 200) return { db: -95, state: 'running', audioTime: t / 1000 };
+      if (t < 900) return { db: -95, state: 'suspended', audioTime: 0.2 };
+      return { db: -95, state: 'running', audioTime: t < 940 ? 0.2 : 0.24 };
+    };
+    const { detail } = await run(at);
+    expect(detail?.reason).toBe('stalled');
+  });
+  it('新樣本一批一批來、最近 500ms 剛好沒有新樣本、全是完全零 → zero（不是 quiet）', async () => {
+    const at = (t: number): MicSample => ({ db: -240, state: 'running', audioTime: t < 550 ? 0 : t < 950 ? 0.55 : 0.95 });
+    const { detail } = await run(at);
+    expect(detail?.reason).toBe('zero');
+  });
+  it('診斷紀錄單筆有字數上限', () => {
+    const src = read('src/components/ShadowingPracticeView.tsx');
+    expect(src).toMatch(/TRACE_MSG_MAX/);
+  });
+});

@@ -31,6 +31,9 @@ import { createPlaybackTrace, PlaybackTrace } from '../utils/playbackTrace';
 import { formatPlayRange } from '../utils/timeEdit';
 import { createAutoSession, AutoSession, AutoView, AutoStopReason, AutoSummary, SILENT_VOICED_MS, shouldContinueOnMicTimeout } from '../utils/autoShadowing';
 
+/** 診斷紀錄單筆字數上限 */
+const TRACE_MSG_MAX = 300;
+
 /** 按下跟讀的靜音解鎖播放最多等幾毫秒，之後一律暫停、拉回起點（docs/plans/shadowing-stable-playback.md） */
 const UNLOCK_WAIT_MS = 1500;
 
@@ -257,7 +260,8 @@ export default function ShadowingPracticeView({ material, sentenceIndex, onBack,
     const traceRef = useRef<PlaybackTrace | null>(null);
     /** 原音播放器已解鎖（iPhone 每個播放器只需在點擊當下播放過一次）：之後不再做靜音解鎖播放（docs/plans/ios-ended-fix.md） */
     const unlockedRef = useRef(false);
-    const trace = (msg: string) => traceRef.current?.mark(msg);
+    /** 診斷紀錄單筆最多 TRACE_MSG_MAX 字（docs/plans/auto-shadow-mic-stop.md D） */
+    const trace = (msg: string) => traceRef.current?.mark(msg.length > TRACE_MSG_MAX ? `${msg.slice(0, TRACE_MSG_MAX)}…` : msg);
     const [traceCopied, setTraceCopied] = useState<string | null>(null);
     const [traceFallback, setTraceFallback] = useState<string | null>(null);
     

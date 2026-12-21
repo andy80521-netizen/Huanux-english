@@ -325,7 +325,9 @@ export async function waitForMicLive(opts: {
             ? Math.min(STALL_MAX_MS, Math.max(STALL_MIN_MS, maxGapMs * 1.5))
             : STALL_MIN_MS;
         if (t - lastFreshWall > windowMs) return 'stalled';
-        const inWindow = recent.filter(r => t - r.wall <= ZERO_WINDOW_MS);
+        let inWindow = recent.filter(r => t - r.wall <= ZERO_WINDOW_MS);
+        // 最近 500ms 剛好沒有新樣本（樣本一批一批來）：改看最後 3 筆新樣本（審查 🟡）
+        if (inWindow.length === 0) inWindow = recent.slice(-3);
         if (inWindow.length > 0 && inWindow.every(r => r.db <= ZERO_DB)) return 'zero';
         return 'quiet';
     };
@@ -339,6 +341,7 @@ export async function waitForMicLive(opts: {
         if (s.state !== 'running') {
             since = null;
             lastAudioTime = null;
+            lastFreshWall = null;   // 暫停期間不算進相鄰新樣本的間隔（審查 🟡）
         } else if (lastAudioTime === null) {
             lastAudioTime = s.audioTime;   // 第一筆只當基準
         } else if (s.audioTime > lastAudioTime) {
@@ -351,7 +354,7 @@ export async function waitForMicLive(opts: {
             minDb = minDb === null ? s.db : Math.min(minDb, s.db);
             if (s.db <= ZERO_DB) zeroSamples += 1;
             recent.push({ wall, db: s.db });
-            while (recent.length && wall - recent[0].wall > ZERO_WINDOW_MS) recent.shift();
+            while (recent.length > 3 && wall - recent[0].wall > ZERO_WINDOW_MS) recent.shift();
             if (s.db > floorDb) {
                 if (since === null) {
                     since = { audio: s.audioTime, wall };
