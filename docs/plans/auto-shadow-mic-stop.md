@@ -1,8 +1,8 @@
 # 規劃：自動跟讀一直出現「麥克風暫停了，自動跟讀已停止」
 
-- **級別**：診斷階段（原因確定後再定級；擁有者 2026-12-21 要求開委員會與子代理檢查原因）
+- **級別**：中（改錄音時序與麥克風判斷；擁有者 2026-12-22 同意 A～D 與中級）
 - **PR**：#70
-- **狀態**：診斷中
+- **狀態**：規劃中
 
 ## 目標
 找出擁有者在 iPhone（iOS 26.5.1，Safari，正式站）自動跟讀時，頻繁出現「麥克風暫停了，自動跟讀已停止」的根本原因，再決定修法。
@@ -31,6 +31,9 @@
 - `src/utils/micSession.ts`
 - `src/utils/recordingTiming.ts`
 - `src/utils/autoShadowing.ts`
+- `src/components/PatternPracticeSessionView.tsx`
+- `src/components/RetellView.tsx`
+- `tests/micSession.test.ts`
 - `docs/plans/auto-shadowing.md`
 - `docs/plans/mic-warmup.md`
 - `docs/plans/review-fixes-50-51.md`
@@ -47,16 +50,55 @@
 - 擁有者下次出現時按「複製診斷紀錄」貼回（已請擁有者提供）
 - 是否戴耳機、跟讀幾句後出現、當時有無通知
 
-## 做法
-（原因確定後填寫）
+## 做法（擁有者 2026-12-22 同意方向 A～D）
+
+### A. 修正 `waitForMicLive` 遇到「時間沒前進」就歸零（F1）
+- `src/utils/micSession.ts`：`audioTime` 沒前進的樣本**跳過**，不清掉累積；只有「新樣本低於門檻」或「AudioContext 不是 running」才歸零
+- 加停滯期限：`audioTime` 連續 `stallMs`（預設 300ms）沒前進 → 歸零（真的凍住時不會靠舊資料通過）
+- 累積仍以音訊時間計算（第一個與最新一個高於門檻的新樣本差 ≥ `stableMs`）
+
+### B. 自動跟讀：安靜但麥克風正常時照常開始（F2）
+- `waitForMicLive` 回傳加上原因：逾時時區分 `quiet`（running、時間有前進、只是沒超過 -80 dBFS）與 `stalled`（不是 running，或時間幾乎沒前進）；保留舊的 `'live' | 'timeout' | 'cancelled'` 呼叫方式不變（新增選填的詳細結果，或回傳物件另加函式，實作時擇一並寫進測試）
+- `ShadowingPracticeView` 自動模式逾時：
+  - `quiet` 且**這支麥克風本場次曾經確認收音過**（同一個 `MicHandle` 曾回傳 live；`KEEP_MIC_OPEN` 下第 2 句起都符合）→ 照常播原音、錄音（同手動）
+  - 其他（`stalled`、或這支麥克風從沒確認過，例如剛重開）→ 維持 `stopAuto('mic')`
+- 真的錄到數位零時，既有「沒有聲音」判斷（`SILENT_VOICED_MS`、連續 `AUTO_SILENT_STOP` 句就停止）仍會擋下，不送評分
+- 手動跟讀、語言模型練習、複述的行為**不變**
+
+### C. 麥克風短暫 muted 時不立刻重開（F3）
+- `micSession.ts` `acquire()`：目前的 handle 音軌是 live、enabled，只是 `muted`，且 context 沒有 closed → 最多等 1 秒 `unmute`；恢復就沿用，逾時才照舊丟棄重開
+- `usable()` 的其他條件（ended、closed）不變
+- 影響範圍：跟讀、語言模型練習、複述都用同一個 `acquire()`，需確認三處沒有回歸
+
+### D. 診斷紀錄補足（F4）
+- `waitForMicLive` 逾時時回傳統計：樣本數、新樣本比例、最大／最小 dB、最大 `audioTime` 間隔、最後的 context 狀態
+- `ShadowingPracticeView` 寫進 trace（「複製診斷紀錄」看得到）：
+  - 收音確認結果與上述統計（live 也寫毫秒數）
+  - `acquire()` 是沿用、等 unmute 後沿用、還是重開（原因：muted 逾時／ended／closed）
+  - M1 恢復前後的 context 狀態；M2 的觸發來源（ended／onerror／onstop 時音軌已 ended）
+- 不記音訊內容；trace 單筆字數加上限
 
 ## 驗收條件
-（原因確定後填寫）
+1. `waitForMicLive`：running、-40 dBFS、輪詢 20ms，`currentTime` 每 40ms、100ms 跳一次 → 回傳 live（✅ 修改前會失敗）
+2. `waitForMicLive`：`currentTime` 完全不動（凍住）、音量很高 → timeout，原因 `stalled`（✅）
+3. `waitForMicLive`：running、時間正常前進、-95 dBFS → timeout，原因 `quiet`；統計含最大／最小 dB 與新樣本比例（✅）
+4. `waitForMicLive`：既有測試全數不改照樣通過（✅）
+5. 自動跟讀逾時決策（抽成純函式）：`quiet`＋曾確認收音 → 繼續；`quiet`＋沒確認過 → 停止；`stalled` → 停止（✅）
+6. `acquire()`：音軌 muted、1 秒內 unmute → 沿用同一個 handle，不呼叫 getUserMedia；1 秒內沒 unmute → 重開；ended → 立刻重開（✅ 假的 track 事件）
+7. 手動跟讀、語言模型練習、複述的逾時處理不變（✅ 既有測試＋原始碼檢查）
+8. trace 有收音結果與統計、acquire 來源、M1／M2 細節（✅ 原始碼檢查）
+9. 👀 iPhone 安靜房間自動跟讀連續 20 句，不再出現「麥克風暫停了」；戴與不戴耳機各一次
+10. 👀 手動跟讀、語言模型自動練習各做幾句，行為和以前一樣
 
 ## 手動試用步驟
+1. 預覽網站用 Email 測試帳號登入，進一份教材的跟讀，開自動跟讀
+2. 在安靜房間跟著原音念 20 句（不戴耳機一次、戴耳機一次）
+3. 若仍出現提示，按「複製診斷紀錄」貼回
+4. 手動跟讀 3 句、語言模型自動練習 3 句，確認正常
 
 ## 不要做的事
-- 在找到原因前不修改程式
+- 不改「沒有聲音」的門檻、不改手動模式逾時行為
+- 不關掉 iOS 的回音消除／降噪（會改變音訊路徑，WebKit 有聲音改從聽筒出的回報）
 
 ## 資料相容與備份（改到 Firestore 資料結構時必填）
 - 不涉及資料
@@ -65,6 +107,7 @@
 無
 
 ## 決策紀錄
+- 2026-12-22：擁有者同意修法 A～D、級別中
 
 ## 進度紀錄
 - 2026-12-21：建立診斷文件；請擁有者提供診斷紀錄
