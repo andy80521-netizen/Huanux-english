@@ -54,7 +54,10 @@
 - **呼叫點與 `currentType` 來源**（退回判斷第 1 輪 R-1 🟠）：`generateAndSavePracticeCue(patternId, sentenceId, sentenceText, patternText, currentType?)` 加第 5 個選填參數，在裡面呼叫 `suggestPartnerLineType`
   - 換題（`PatternPracticeSessionView.generatePrompts`）：`currentType` 讀**畫面正在顯示的 `cue`**（剛換出來的新題目），不讀 `sentenceObj`（Firestore 快照可能還沒回來，連按兩次會算出同一種）
   - 第一次產生（造句後背景產生 `LanguageModelPracticeView`、練到沒有題目、`TodayReviewView` 預先產生）：不傳 `currentType`，用基準類型
-  - 補串接測試：連續兩次換題，第二次的建議類型以第一次的結果為基準
+  - **自動模式**（退回判斷第 2 輪 N-1 🟠）：自動模式換題走 `TodayReviewView.requestCue` → `cueRequestsRef` → `generateAndSavePracticeCue`，不經過上一點。`requestCue(patternId, sentenceId, sentenceText, patternText, opts?: { force?: boolean; currentType?: PartnerLineType })`，`currentType` 一起存進 `cueJobsRef` 的工作內容，第 146 行呼叫時傳下去；`PatternPracticeSessionView` 的 `AutoReviewBridge.requestCue` 型別同步修改
+  - `cue` 為 null、或上一份題目因洩漏被拿掉類型時，`currentType` 是 undefined → 回到基準類型；同一句每次都洩漏時換題會一直建議同一類型，影響小、接受（N-2 🟡）
+  - `generatePrompts` 維持不收參數；所有 `onClick` 一律用箭頭函式呼叫（包括約第 1097 行「再試一次」），避免點擊事件被當成參數（N-3 🟡）
+  - 補串接測試：手動與自動兩種模式，連續兩次換題，第二次的建議類型以第一次的結果為基準
 - **傳送**：`generatePracticeCue(sentenceText, patternText, suggestedType?)` → `ai-text` payload `suggestedType`；`validCuePayload` **不改**（不可因表外值讓整筆失敗），在 `ai-text.ts` 另外用 `isPartnerLineType` 過濾，表外值當成沒帶；`buildPracticeCuePrompt` 加第 3 個**選填**參數，函式內也再過濾一次（盤點 P-5、委員會 C-5）
 - 提示詞寫明建議類型；若讓原句接得不自然（例如原句本身是問句、道謝接不上），AI 可改成最自然的其他類型，但**沒有被建議問句時不可改成問句**
 - AI 回傳 `partnerLineType`；後端只收表內代碼，未知值丟掉（題目其他部分照常）
@@ -146,6 +149,8 @@
 | C-14 | Gemini | 非問句讓品質檢查失敗、第 2 輪拖到自動練習 30 秒逾時 | 部分成立：洩漏重產會多一輪；列 👀 觀察，自動練習已預先產生下一句 |
 - Codex 第 2 輪（只看修改）：前 3 條沒有再提；新增 1 條 🟠「後端先因字數丟英文會繞過洩漏檢查」→ 採納，字數上限移到洩漏檢查之後的 `englishCueUsable`
 - 退回判斷第 1 輪（全新子代理）：P、C 系列 🔴／🟠 全部判定已處理或已反駁；新增 R-1 🟠（`currentType` 來源與呼叫點）、R-2～R-4 🟡 → 全部採納寫進做法
+- Codex 第 3 輪（只看修改）：沒有發現主要問題
+- 退回判斷第 2 輪（全新子代理）：R-1 部分處理（自動模式沒傳 `currentType`，N-1 🟠）、其餘已處理；N-1～N-3 已寫進做法
 - 駁回：DeepSeek 建議中文對方說不檢查洩漏（`meaningZh` 本來就顯示）——Codex C-3 指出中文模式會**朗讀**對方說，聽到的是英文原句的翻譯仍等於提示答案結構，維持中英文一起移除
 
 ## 需要擁有者決定
@@ -161,7 +166,7 @@
 5. `partnerLeaksAnswer`：原句 ≥ 5 字時相同字數 ≥ 60%、或用到句型且 ≥ 40% → 洩漏；只用到句型但內容不同 → 不算；原句 < 5 字時只有包含整句才算；`createVerifiedCue` 遇到洩漏會重產，仍洩漏時中英文對方說與類型都移除（✅）
 5b. 後端正規化：statement／correction／thanks 以 `?` 結尾 → question；complaint、news、joke、opinion、request 以 `?` 結尾保留；後端不因字數丟英文；英文對方說超過 25 字且覆述原句 → 判定洩漏（中英文都移除），未覆述 → 只丟英文題目（✅ 行為測試）
 5d. `createVerifiedCue`：洩漏的一輪不送品質檢查；第 1 輪沒洩漏、第 2 輪洩漏 → 用第 1 輪；兩輪都洩漏或第 2 輪拋錯且第 1 輪洩漏 → 寫入時中英文對方說與類型都不存在（✅ 替身測試）
-5e. 換題串接：`generateAndSavePracticeCue` 以傳入的 `currentType` 計算建議類型；`regeneratePrompts` 傳 force，一般產生不傳（✅）
+5e. 換題串接：`generateAndSavePracticeCue` 以傳入的 `currentType` 計算建議類型；手動 `regeneratePrompts` 與自動模式 `requestCue` 都傳 force 與 currentType，一般產生與預先產生都不傳（✅）
 5c. `suggestPartnerLineType` 換題：同一句連續換 8 次走遍其他 8 種類型；id 格式不符回傳 undefined；前後端類型清單相同（✅）
 6. 前端路徑：英文題目可用與不可用兩種情況，`generateAndSavePracticeCue` 都保留類型（✅ 以替身測試）
 7. `applyCueToSentence`：有類型且有 `partnerLineZh` 才寫；新題目沒有類型時移除舊類型；保留熟練度、排程、圖片等其他欄位；沒有類型時不出現這個 key（✅）
@@ -198,5 +203,6 @@
 
 ## 進度紀錄
 - 2026-12-21：建立規劃文件
+- 2026-12-21：Codex 第 3 輪無意見；退回判斷第 2 輪 1 條 🟠（自動模式 currentType）已修正，送第 3 輪（最後一輪）確認
 - 2026-12-21：Codex 第 2 輪 1 條 🟠、退回判斷第 1 輪 1 條 🟠＋3 條 🟡，已整合；送第 2 輪確認
 - 2026-12-21：問題盤點 5 個子代理（17 條，全部寫進做法）；開草稿 PR #69；委員會第一輪（Gemini、DeepSeek 有回覆，3 位失敗）＋Codex 3 條 🟠，整合進規劃
