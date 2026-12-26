@@ -161,8 +161,8 @@ export function startSceneLibraryBackground(uid: string, delayMs: number = 90_00
     if (stopped || !isCurrentRealUser(uid)) return;
     try {
       if (first) {
-        first = false;
         await ensureSceneCatalog();
+        first = false;   // 成功才標記；網路錯誤時下一輪再補（Gemini 第 2 輪）
         const today = new Date().toISOString().slice(0, 10);
         let ranToday = false;
         try { ranToday = localStorage.getItem(dayKey(uid)) === today; } catch { /* 略過 */ }

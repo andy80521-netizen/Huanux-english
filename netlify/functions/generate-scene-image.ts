@@ -31,16 +31,29 @@ async function readScene(uid: string, sceneId: string, idToken: string): Promise
 const str = (f: any) => (typeof f?.stringValue === 'string' ? f.stringValue : '');
 const num = (f: any) => Number(f?.integerValue ?? f?.doubleValue ?? 0) || 0;
 
-/** 以 updateTime 為前提只更新指定欄位；回傳是否成功 */
-async function patchScene(uid: string, sceneId: string, idToken: string, updateTime: string, fields: Record<string, any>): Promise<boolean> {
+/** 暫時性的狀態（連線失敗、限流、5xx）：退避重試、不計入失敗次數 */
+const isTransientStatus = (status: number) => status === 0 || status === 408 || status === 429 || status >= 500;
+
+/** 以 updateTime 為前提只更新指定欄位；回傳 HTTP 狀態（連線失敗為 0） */
+async function patchSceneStatus(uid: string, sceneId: string, idToken: string, updateTime: string, fields: Record<string, any>): Promise<number> {
     const mask = Object.keys(fields).map(k => `updateMask.fieldPaths=${k}`).join('&');
-    const res = await fetch(`${docUrl(uid, sceneId)}?${mask}&currentDocument.updateTime=${encodeURIComponent(updateTime)}`, {
+    let res: Response;
+    try {
+        res = await fetch(`${docUrl(uid, sceneId)}?${mask}&currentDocument.updateTime=${encodeURIComponent(updateTime)}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${idToken}` },
         body: JSON.stringify({ fields }),
-    });
-    if (!res.ok) console.warn(`[情境圖] 寫回失敗 (${res.status}):`, (await res.text()).slice(0, 200));
-    return res.ok;
+        });
+    } catch {
+        return 0;
+    }
+    if (!res.ok) console.warn(`[情境圖] 寫回失敗 (${res.status}):`, (await res.text().catch(() => '')).slice(0, 200));
+    return res.status;
+}
+
+async function patchScene(uid: string, sceneId: string, idToken: string, updateTime: string, fields: Record<string, any>): Promise<boolean> {
+    const status = await patchSceneStatus(uid, sceneId, idToken, updateTime, fields);
+    return status >= 200 && status < 300;
 }
 
 async function deleteStorageFile(storagePath: string, idToken: string): Promise<void> {
@@ -115,40 +128,51 @@ export default async (req: Request) => {
 
     const storagePath = `artifacts/${APP_ID}/users/${uid}/sceneImages/${sceneId}_${Date.now()}.jpg`;
     let imageUrl = '';
+    let uploadStatus = 0;
     try {
         const up = await fetch(`https://firebasestorage.googleapis.com/v0/b/${BUCKET}/o?uploadType=media&name=${encodeURIComponent(storagePath)}`, {
             method: 'POST',
             headers: { 'Authorization': `Firebase ${idToken}`, 'Content-Type': 'image/jpeg' },
             body: image,
         });
+        uploadStatus = up.status;
         if (!up.ok) throw new Error(`Storage 上傳失敗 (${up.status})`);
         const token = String((await up.json())?.downloadTokens || '').split(',')[0].trim();
         imageUrl = `https://firebasestorage.googleapis.com/v0/b/${BUCKET}/o/${encodeURIComponent(storagePath)}?alt=media&token=${token}`;
     } catch (err: any) {
         console.error('[情境圖] 上傳圖片失敗:', err?.message || err);
+        // 連線失敗、限流、5xx → 暫時錯誤（不計次）；規則拒絕等其他錯誤才計次（Codex 第 2 輪）
         const at = await stillOwned(uid, sceneId, idToken, lease);
-        if (at) await recordFailure('store', at);
+        if (at) await recordFailure(isTransientStatus(uploadStatus) ? 'transient' : 'store', at);
         return new Response(null, { status: 200 });
     }
 
     // 產圖期間文件可能被改過：重新讀取確認租約，再以新的 updateTime 寫回；最多 3 次
     let current: SceneSnap | null = snap;
+    let failKind: 'transient' | 'store' | null = null;
     for (let attempt = 1; attempt <= 3 && current; attempt++) {
-        const ok = await patchScene(uid, sceneId, idToken, current.updateTime, {
+        const status = await patchSceneStatus(uid, sceneId, idToken, current.updateTime, {
             imageUrl: { stringValue: imageUrl },
             imagePath: { stringValue: storagePath },
             imageStatus: { stringValue: 'done' },
         });
-        if (ok) {
+        if (status >= 200 && status < 300) {
             console.log(`[情境圖] 完成：${sceneId}`);
             return new Response(null, { status: 200 });
         }
-        const again = await stillOwned(uid, sceneId, idToken, lease);
-        if (!again) { current = null; break; }
-        current = again;
+        if (status === 409 || status === 412) {
+            // 前提不符（文件被改過）：重新讀取，租約仍是自己的才再試
+            const again = await stillOwned(uid, sceneId, idToken, lease);
+            if (!again) { current = null; break; }
+            current = again;
+            failKind = 'store';
+            continue;
+        }
+        failKind = isTransientStatus(status) ? 'transient' : 'store';
+        break;
     }
-    console.log('[情境圖] 未寫回（租約已被接手或寫入衝突），刪除剛上傳的圖片');
-    if (current) await recordFailure('store', current);   // 租約仍是自己的卻一直寫不回 → 計次
+    console.log('[情境圖] 未寫回（租約已被接手或寫入失敗），刪除剛上傳的圖片');
+    if (current && failKind) await recordFailure(failKind, current);
     await deleteStorageFile(storagePath, idToken);
     return new Response(null, { status: 200 });
 };

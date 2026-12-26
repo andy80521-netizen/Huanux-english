@@ -323,6 +323,7 @@
 - 2026-12-26：擁有者核准需求（見上方「已確認的需求」）並同意開規劃；PR #69 暫停併入
 
 ## 進度紀錄
+- 2026-12-26：第 ② 批審查第 2 輪：Codex 🟠 上傳暫時失敗也計次會永久停產 → 依 HTTP 狀態區分（連線、429、5xx 不計次）；Gemini 🟡 首次補固定情境失敗後不再重試 → 成功才標記
 - 2026-12-26：第 ② 批審查第 1 輪：Codex 🔴 `materialScenes` 沒加進 ai-text 白名單（Gemini、子代理也抓到）→ 已修正並補 handler 測試；Codex 🟠 背景只跑一次 → 改成每 15 分鐘補一小批、登出／換帳號停止；子代理 🟠 上傳／寫回失敗不記錄會無限重產 → 計入失敗次數；🟡 401／403／404 改為設定錯誤（6 小時後再試、不計次）、`exceeded` 收窄、settingEn 空白標 failed、教材情境改交易內只在不存在時建立、本機紀錄依帳號分開且寫入成功後才記
 - 2026-12-26：第 ① 批 PR #71 已由擁有者 Merge。第 ② 批（情境庫）開新分支 `ai/lm-revamp-scenes`：驗收測試 commit `17a54c5`（修改前失敗）；實作：`sceneCatalog.ts`（34 個固定情境、13 大類）、`sceneLibrary.ts`（補固定情境、教材情境、背景補產，登入 90 秒後執行）、`generate-scene-image` 背景函式（租約 `imageLease` 防兩台裝置重複產、產圖描述由後端讀資料庫）、`cloudflareImage.ts` 錯誤分類、`ai-text` 新工作 `materialScenes`；check.sh 通過
 - 2026-12-26：第 ① 批審查第 2 輪：Codex、Gemini 都沒有意見；已合入最新 main。等擁有者在預覽網站試用後 Merge；之後第 ② 批另開 PR

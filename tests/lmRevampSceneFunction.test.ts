@@ -112,3 +112,30 @@ describe('generate-scene-image 審查補充', () => {
     expect(patches()[0].body.fields.imageStatus.stringValue).toBe('failed');
   });
 });
+
+describe('generate-scene-image 審查第 2 輪（Codex）', () => {
+  const withUpload = (status: number | 'throw') => {
+    const base = fakeFetch();
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: any = {}) => {
+      if (url.includes('firebasestorage') && (init.method || 'GET') === 'POST') {
+        calls.push({ url, method: 'POST' });
+        if (status === 'throw') throw new TypeError('fetch failed');
+        return new Response('x', { status });
+      }
+      return base(url, init);
+    }));
+  };
+  it('上傳 5xx、429、連線失敗 → 暫時錯誤，不計次（多次後仍可補產）', async () => {
+    cf.mockResolvedValue({ data: Buffer.from('img'), mimeType: 'image/jpeg' });
+    const { default: handler } = await import('../netlify/functions/generate-scene-image');
+    sceneDoc.imageAttempts = 2;
+    for (const st of [503, 429, 'throw'] as const) {
+      calls = [];
+      withUpload(st);
+      await handler(req({ idToken: 'good', sceneId: 'a', lease: 'L1' }));
+      const f = patches()[0].body.fields;
+      expect(f.imageAttempts.integerValue).toBe('2');
+      expect(f.imageStatus.stringValue).toBe('none');
+    }
+  });
+});
