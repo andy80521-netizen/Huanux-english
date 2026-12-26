@@ -5,7 +5,7 @@ import { db, auth, appId } from '../firebase';
 import type { LanguagePattern, Scene } from '../types';
 import Button from './ui/Button';
 import IconButton from './ui/IconButton';
-import { useMicSession } from '../utils/micSession';
+import { createMicSession, type MicSession } from '../utils/micSession';
 import { createSceneRecorder } from '../utils/sceneRecorder';
 import { createSceneGame, canStartGame, pickGameScenes, IMAGES_PER_GAME, type GameView, type SceneGame, type TurnLog } from '../utils/sceneGame';
 import { getSpeechUrl } from '../services/speech';
@@ -37,8 +37,21 @@ export default function SceneDialogueView({ tabs }: { tabs?: React.ReactNode }) 
     const scenesRef = useRef(scenes);
     scenesRef.current = scenes;
     const audioRef = useRef<HTMLAudioElement>(null);
-    const mic = useMicSession('情境接話');
+    // 麥克風不在進分頁時預先開啟（這是分頁層級的畫面）：按「開始一局」才開，結束或離開就釋放（審查 🟠）
+    const micRef = useRef<MicSession | null>(null);
+    if (!micRef.current) {
+        micRef.current = createMicSession({
+            getUserMedia: () => navigator.mediaDevices.getUserMedia({ audio: true, video: false }),
+            createAudioContext: () => {
+                const Ctx = window.AudioContext || (window as any).webkitAudioContext;
+                return new Ctx();
+            },
+        });
+    }
+    const mic = micRef.current;
+    useEffect(() => () => mic.release(), [mic]);
     const recorder = useMemo(() => createSceneRecorder(mic), [mic]);
+    const [starting, setStarting] = useState(false);
     const gameRef = useRef<SceneGame | null>(null);
 
     // 句型（正在練習的句型、到期清單都從這裡算）
@@ -91,6 +104,8 @@ export default function SceneDialogueView({ tabs }: { tabs?: React.ReactNode }) 
 
     // 離開畫面 → 結束這一局
     useEffect(() => () => { gameRef.current?.stop(); }, []);
+    // 一局結束就釋放麥克風（iPhone 不會一直亮麥克風指示、壓低其他 App 的音量）
+    useEffect(() => { if (phase === 'summary' || phase === 'stopped' || phase === 'error') mic.release(); }, [phase, mic]);
     // 換到下一輪時收起文字
     useEffect(() => { setShowText(false); setShowZh(false); }, [view?.imageIndex, view?.turnIndex]);
 
@@ -105,14 +120,18 @@ export default function SceneDialogueView({ tabs }: { tabs?: React.ReactNode }) 
             nav.wakeLock.request('screen').then((l) => { if (done) l.release().catch(() => {}); else lock = l; }).catch(() => {});
         };
         request();
+        // 切到背景（拉下通知中心、來電）：暫停這一局，回來按「繼續」；iPhone 有時只送 pagehide
+        const onHide = () => gameRef.current?.pause('已暫停（切到背景），按「繼續」接著玩');
         const onVis = () => {
             if (document.visibilityState === 'visible') request();
-            else gameRef.current?.stop();   // 切到背景：結束這一局（錄音與播放在背景不可靠）
+            else onHide();
         };
         document.addEventListener('visibilitychange', onVis);
+        window.addEventListener('pagehide', onHide);
         return () => {
             done = true;
             document.removeEventListener('visibilitychange', onVis);
+            window.removeEventListener('pagehide', onHide);
             lock?.release().catch(() => {});
         };
     }, [playing]);
@@ -131,24 +150,24 @@ export default function SceneDialogueView({ tabs }: { tabs?: React.ReactNode }) 
         return p;
     };
     const handleStart = async () => {
+        if (starting) return;
         const unlocked = unlock();
+        setStarting(true);
         const picks = pickGameScenes(scenesRef.current).filter(p => !p.textOnly);
         const preload = Promise.all(picks.map(p => new Promise<void>(res => {
             const img = new Image();
             img.onload = img.onerror = () => res();
             img.src = p.scene.imageUrl!;
         })));
-        await Promise.race([Promise.all([preload, unlocked]), new Promise(r => setTimeout(r, 3000))]);
-        await game.start(auto);
+        try {
+            await Promise.race([Promise.all([preload, unlocked]), new Promise(r => setTimeout(r, 3000))]);
+            await game.start(auto);
+        } finally {
+            setStarting(false);
+        }
     };
     const handleResume = () => { void unlock(); game.resume(); };
-    const handleReplay = () => {
-        if (!view?.partnerEn) return;
-        getSpeechUrl(view.partnerEn).then(url => {
-            const el = audioRef.current;
-            if (url && el) { el.onended = null; el.src = url; el.play().catch(() => {}); }
-        });
-    };
+    const canReplay = !!view?.partnerEn && ['ready', 'feedback', 'paused'].includes(phase);
 
     const canStart = canStartGame(patterns);
     const imageCount = pickGameScenes(scenes).filter(p => !p.textOnly).length;
@@ -169,7 +188,7 @@ export default function SceneDialogueView({ tabs }: { tabs?: React.ReactNode }) 
                         <input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} />
                         自動模式（對方說完自動錄音、講完自動送出）
                     </label>
-                    <Button size="lg" icon={<Play size={18} />} disabled={!canStart || !scenesLoaded} onClick={handleStart}>開始一局</Button>
+                    <Button size="lg" icon={starting ? <Loader2 size={18} className="animate-spin" /> : <Play size={18} />} disabled={!canStart || !scenesLoaded || starting} onClick={handleStart}>{starting ? '準備中…' : '開始一局'}</Button>
                 </div>
             )}
 
@@ -198,11 +217,11 @@ export default function SceneDialogueView({ tabs }: { tabs?: React.ReactNode }) 
                         <div className="flex items-center justify-between">
                             <span className="text-xs font-medium text-muted">對方說</span>
                             <div className="flex gap-1">
-                                <IconButton aria-label="再聽一次" onClick={handleReplay} disabled={!view.partnerEn}><Volume2 size={18} /></IconButton>
+                                <IconButton aria-label="再聽一次" onClick={() => game.replay()} disabled={!canReplay}><Volume2 size={18} /></IconButton>
                                 <IconButton aria-label="看文字" onClick={() => setShowText(true)} disabled={!view.partnerEn}><Eye size={18} /></IconButton>
                             </div>
                         </div>
-                        {view.thinking && phase === 'loading' && <p className="flex items-center gap-2 text-sm text-muted"><Loader2 size={16} className="animate-spin" />對方在想…</p>}
+                        {view.thinking && phase === 'loading' && <p aria-live="polite" className="flex items-center gap-2 text-sm text-muted"><Loader2 size={16} className="animate-spin" />對方在想…</p>}
                         {view.partnerEn && (view.showPartnerText || showText) && (
                             <p className="font-reading text-[22px] leading-snug text-ink break-words">{view.partnerEn}</p>
                         )}
@@ -217,9 +236,9 @@ export default function SceneDialogueView({ tabs }: { tabs?: React.ReactNode }) 
                     {view.targets.length > 0 && ['partner', 'ready', 'listening'].includes(phase) && (
                         <div className="flex flex-wrap items-center gap-2">
                             <Lightbulb size={16} className="text-gold" />
-                            {view.targets.map(t => view.hinted.includes(t.id)
+                            {view.targets.map((t, i) => view.hinted.includes(t.id)
                                 ? <span key={t.id} className="rounded-full bg-accent-soft px-3 py-1 text-[13px] text-ink">{t.text}{t.meaningZh ? `（${t.meaningZh}）` : ''}</span>
-                                : <button key={t.id} type="button" className="rounded-full border border-line px-3 py-1 text-[13px] text-accent" onClick={() => game.hint(t.id)}>看提示</button>)}
+                                : <button key={t.id} type="button" aria-label={`看第 ${i + 1} 個句型的提示`} className="rounded-full border border-line px-3 py-1 text-[13px] text-accent" onClick={() => game.hint(t.id)}>看提示</button>)}
                         </div>
                     )}
 
@@ -230,7 +249,7 @@ export default function SceneDialogueView({ tabs }: { tabs?: React.ReactNode }) 
                             <Button size="sm" variant="secondary" onClick={() => recorder.stopNow()}>說完了</Button>
                         </div>
                     )}
-                    {phase === 'judging' && <p className="flex items-center justify-center gap-2 text-sm text-muted"><Loader2 size={16} className="animate-spin text-accent" />判斷中…</p>}
+                    {phase === 'judging' && <p aria-live="polite" className="flex items-center justify-center gap-2 text-sm text-muted"><Loader2 size={16} className="animate-spin text-accent" />判斷中…</p>}
                     {phase === 'paused' && (
                         <div className="flex flex-col gap-2">
                             <p className="text-sm text-danger">{view.notice}</p>
@@ -247,7 +266,7 @@ export default function SceneDialogueView({ tabs }: { tabs?: React.ReactNode }) 
             )}
 
             {view && phase === 'summary' && (
-                <Summary view={view} onSave={(t, pid, text) => { void game.saveUsage(t, pid, text); }} onAgain={handleStart} />
+                <Summary view={view} starting={starting} onSave={(t, pid, text) => { void game.saveUsage(t, pid, text); }} onRetry={(t) => { void game.retrySave(t); }} onAgain={handleStart} />
             )}
         </div>
     );
@@ -275,22 +294,27 @@ function TurnFeedback({ turn }: { turn: TurnLog }) {
     );
 }
 
-function Summary({ view, onSave, onAgain }: { view: GameView; onSave: (turnId: string, patternId: string, text: string) => void; onAgain: () => void }) {
+function Summary({ view, starting, onSave, onRetry, onAgain }: { view: GameView; starting: boolean; onSave: (turnId: string, patternId: string, text: string) => void; onRetry: (turnId: string) => void; onAgain: () => void }) {
     const ok = view.turns.flatMap(t => t.used.filter(u => u.verdict !== 'wrong')).length;
     return (
         <div className="flex flex-col gap-4 pb-10">
             <h2 className="text-[26px] font-bold tracking-wide text-ink">這一局結束了</h2>
             <p className="text-sm text-muted">共 {view.turns.length} 句，用對 {ok} 次句型</p>
+            {view.notice && <p className="text-sm text-danger">{view.notice}</p>}
             {view.turns.map(t => (
                 <div key={t.turnId} className="flex flex-col gap-1.5 rounded-2xl border border-line bg-surface p-4">
                     <p className="text-[13px] text-muted">對方：{t.partnerEn}</p>
                     <TurnFeedback turn={t} />
+                    {t.saveFailed && <Button size="sm" variant="secondary" icon={<RotateCcw size={14} />} onClick={() => onRetry(t.turnId)}>進度沒有存到，重新儲存</Button>}
+                    {t.used.length > 1 && <p className="text-[13px] text-muted">這句用到 {t.used.length} 個句型，選一個存進句庫</p>}
                     {t.used.map(u => {
                         const key = `${t.turnId}_${u.patternId}`;
-                        const text = u.verdict === 'correct' ? t.transcript : (u.corrected || t.transcript);
+                        // 用錯又沒有修正句時不存（不把錯的句子當成範例）
+                        const text = u.verdict === 'correct' ? t.transcript : (u.corrected || (u.verdict === 'better' ? t.transcript : ''));
                         const saved = view.savedUsages.includes(key);
                         const saving = view.savingUsages.includes(key);
-                        if (!text) return null;
+                        const otherTaken = [...view.savedUsages, ...view.savingUsages].some(k => k !== key && k.startsWith(`${t.turnId}_`));
+                        if (!text || (otherTaken && !saved)) return null;
                         return (
                             <Button key={key} size="sm" variant="secondary" disabled={saved || saving}
                                 icon={saved ? <Check size={14} /> : saving ? <Loader2 size={14} className="animate-spin" /> : <BookmarkPlus size={14} />}
@@ -307,7 +331,7 @@ function Summary({ view, onSave, onAgain }: { view: GameView; onSave: (turnId: s
                     {view.dueNotUsed.map(d => <p key={d.id} className="text-[13px] text-muted">{d.text}</p>)}
                 </div>
             )}
-            <Button size="lg" icon={<RotateCcw size={16} />} onClick={onAgain}>再玩一局</Button>
+            <Button size="lg" icon={starting ? <Loader2 size={16} className="animate-spin" /> : <RotateCcw size={16} />} disabled={starting} onClick={onAgain}>再玩一局</Button>
         </div>
     );
 }

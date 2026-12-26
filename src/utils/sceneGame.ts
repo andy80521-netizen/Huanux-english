@@ -54,6 +54,10 @@ export interface TurnLog {
   partnerEn: string; partnerZh: string; transcript: string;
   used: TurnUse[]; replyFits: boolean; replyNoteZh?: string; toneNoteZh?: string; betterReplyEn?: string;
   noContent: boolean; recognitionSuspect: boolean; hintedPatternIds: string[]; model?: string; pending: boolean; error?: string;
+  /** 判定寫入（appliedCount／review）失敗：結算可重試 */
+  saveFailed?: boolean;
+  /** 存進句庫存到哪個句型 */
+  savedTo?: string;
 }
 
 export type GamePhase = 'idle' | 'loading' | 'partner' | 'ready' | 'listening' | 'judging' | 'feedback' | 'paused' | 'summary' | 'stopped' | 'error';
@@ -63,7 +67,7 @@ export interface GameView {
   partnerEn: string; partnerZh: string; showPartnerText: boolean; thinking: boolean;
   targets: { id: string; text: string; meaningZh?: string }[]; hinted: string[];
   turns: TurnLog[]; lastTurn?: TurnLog; notice?: string; error?: string;
-  dueNotUsed: { id: string; text: string }[]; savedUsages: string[]; savingUsages: string[];
+  dueNotUsed: { id: string; text: string }[]; savedUsages: string[]; savingUsages: string[]; starting?: boolean;
 }
 
 export interface SceneGameDeps {
@@ -112,6 +116,10 @@ export function createSceneGame(deps: SceneGameDeps) {
   let speechEndedAt = 0;
   let firstListen = true;
   const hintedByTurn = new Map<string, Set<string>>();
+  /** 每一局的紀錄（晚到的結果寫回原本那一局，不碰新的一局；Codex 🔴） */
+  const sessions = new Map<string, { startedAt: number; auto: boolean; turns: TurnLog[]; finished: boolean }>();
+  const sessionOf = (tid: string) => tid.split(':')[0];
+  const pendingWrites = new Map<string, { patternId: string; result: PatternUseResult }[]>();
   const usageInFlight = new Map<string, Promise<void>>();
   const usageDone = new Set<string>();
 
@@ -128,12 +136,16 @@ export function createSceneGame(deps: SceneGameDeps) {
   };
   const turnId = () => turnIdOf(sessionId, view.imageIndex, view.turnIndex);
 
+  /** 到期但沒用到：用到就算（用錯也已經影響排程），不列進來 */
   const computeDueNotUsed = () => {
-    const usedOk = new Set(view.turns.flatMap(t => t.used.filter(u => u.verdict !== 'wrong').map(u => u.patternId)));
-    return dueSnapshot.filter(d => !usedOk.has(d.id));
+    const used = new Set(view.turns.flatMap(t => t.used.map(u => u.patternId)));
+    return dueSnapshot.filter(d => !used.has(d.id));
   };
-  const persist = (finished = false) => {
-    deps.saveSession(sessionId, { startedAt, auto: view.auto, turns: view.turns, finished }).catch(err => console.warn('[情境接話] 紀錄寫入失敗:', err));
+  const persist = (sid: string, finished?: boolean) => {
+    const sess = sessions.get(sid);
+    if (!sess) return;
+    if (finished) sess.finished = true;   // 結束後晚到的結果不會把 finished 改回 false
+    deps.saveSession(sid, { startedAt: sess.startedAt, auto: sess.auto, turns: sess.turns, finished: sess.finished }).catch(err => console.warn('[情境接話] 紀錄寫入失敗:', err));
   };
 
   const targetsFor = (): Pat[] => pickSceneTargets(deps.patterns().filter(p => !removedTargets.has(p.id)), deps.now(), deps.anchor);
@@ -143,7 +155,7 @@ export function createSceneGame(deps: SceneGameDeps) {
   }));
   const lineTypeFor = (image: number, turn: number) => LINE_TYPES[(image * 3 + turn + sessionId.length) % LINE_TYPES.length];
 
-  /** 下一張圖的對方說：播目前這張圖時才產生（盤點 P-8）；下一張的到期清單等上一張結束再取（盤點 F-8） */
+  /** 下一張圖的對方說：這張圖最後一輪送出判定時才產生（盤點 P-8：不在開局一次產；F-8：到期清單等這張快結束再取） */
   const requestOpener = (i: number) => {
     if (openers.has(i) || i >= images.length) return;
     const g = gen;
@@ -153,7 +165,8 @@ export function createSceneGame(deps: SceneGameDeps) {
       const res = await deps.opener({ scene: sceneInfo(images[i].scene), targets: req, lineType: lineTypeFor(i, 0) });
       if (g === gen) res.removedTargets?.forEach(code => { const t = req.find(r => r.code === code); if (t) removedTargets.add(t.id); });
       return res;
-    })().catch(err => { console.warn('[情境接話] 對方說產生失敗:', err?.message || err); throw err; });
+    })();
+    p.catch(err => console.warn('[情境接話] 對方說產生失敗:', err?.message || err));   // 沒人等它時也不會變成未處理的錯誤
     openers.set(i, p as Promise<OpenerRes | null>);
   };
 
@@ -164,13 +177,19 @@ export function createSceneGame(deps: SceneGameDeps) {
     emit({ phase: 'paused', notice: message, thinking: false });
   };
 
-  /** 播對方說；語音太慢或失敗 → 直接顯示文字，1 秒後開始錄音 */
+  /** 播對方說；語音 6 秒還沒準備好或播放失敗 → 直接顯示文字，1 秒後開始錄音（盤點 I-3） */
   const playPartner = (g: number) => {
-    emit({ phase: 'partner', partnerEn: current.partnerEn, partnerZh: current.partnerZh, showPartnerText: false, thinking: false, hinted: [] });
+    const tid = turnId();
+    emit({ phase: 'partner', partnerEn: current.partnerEn, partnerZh: current.partnerZh, showPartnerText: false, thinking: false, hinted: [...(hintedByTurn.get(tid) || [])] });
     let done = false;
+    let slowTimer: number | null = null;
+    const clearSlow = () => {
+      if (slowTimer !== null) { deps.clearTimer(slowTimer); timers = timers.filter(t => t !== slowTimer); slowTimer = null; }
+    };
     const afterSpeech = (showText: boolean) => {
       if (done || g !== gen) return;
       done = true;
+      clearSlow();
       speechEndedAt = deps.now();
       if (showText) emit({ showPartnerText: true });
       if (view.auto) {
@@ -180,15 +199,18 @@ export function createSceneGame(deps: SceneGameDeps) {
         emit({ phase: 'ready' });
       }
     };
-    later(g, () => { deps.stopPlay(); afterSpeech(true); }, SPEECH_SLOW_MS);
+    slowTimer = deps.setTimer(() => {
+      slowTimer = null;
+      if (done || g !== gen) return;
+      deps.stopPlay();
+      afterSpeech(true);
+    }, SPEECH_SLOW_MS);
+    timers.push(slowTimer);
     deps.speechUrl(current.partnerEn).then(url => {
       if (done || g !== gen) return;
       if (!url) { afterSpeech(true); return; }
-      deps.play(url, () => {
-        // 播完才清掉「語音太慢」的計時
-        clearTimers();
-        afterSpeech(false);
-      });
+      clearSlow();   // 語音準備好就不再限時（6 秒是準備時間的上限，不是播放長度；Codex、Gemini）
+      deps.play(url, () => afterSpeech(false));
     }).catch(() => afterSpeech(true));
   };
 
@@ -198,7 +220,9 @@ export function createSceneGame(deps: SceneGameDeps) {
     emit({ phase: 'listening' });
     const startedByTap = byTap || firstListen;
     firstListen = false;
-    deps.listen({ turnId: id, speechEndedAt: speechEndedAt || deps.now(), preSpeechMs: PRE_SPEECH_MS, startedByTap }).then(res => {
+    // 手動按「開始說」：開口時限從按下時起算（否則想超過 8 秒就被判沒開口；三方審查 🔴）
+    const startAt = byTap ? deps.now() : (speechEndedAt || deps.now());
+    deps.listen({ turnId: id, speechEndedAt: startAt, preSpeechMs: PRE_SPEECH_MS, startedByTap }).then(res => {
       if (g !== gen) return;
       if (res.kind === 'cancelled') return;
       if (res.kind === 'micFailed') {
@@ -211,7 +235,7 @@ export function createSceneGame(deps: SceneGameDeps) {
         log.noContent = true;
         log.pending = false;
         addTurn(log);
-        persist();
+        persist(sessionId);
         finishImage(g);
         return;
       }
@@ -224,12 +248,36 @@ export function createSceneGame(deps: SceneGameDeps) {
     partnerEn: current.partnerEn, partnerZh: current.partnerZh, transcript, used: [], replyFits: true,
     noContent: false, recognitionSuspect: false, hintedPatternIds: [...(hintedByTurn.get(id) || [])], pending: true,
   });
-  const addTurn = (log: TurnLog) => emit({ turns: [...view.turns.filter(t => t.turnId !== log.turnId), log], lastTurn: log });
+  const addTurn = (log: TurnLog) => {
+    const sess = sessions.get(sessionOf(log.turnId));
+    if (sess) sess.turns = [...sess.turns.filter(t => t.turnId !== log.turnId), log];
+    emit({ turns: sess ? sess.turns : view.turns, lastTurn: log });
+  };
+  /** 更新一輪的紀錄：寫回那一輪所屬的局；晚到的結果只更新紀錄與摘要，不改畫面、不推進（盤點 F-4） */
   const updateTurn = (log: TurnLog, g: number) => {
-    const turns = view.turns.map(t => (t.turnId === log.turnId ? log : t));
-    // 晚到的結果：只更新紀錄與摘要，不改畫面（盤點 F-4）
-    emit(g === gen ? { turns, lastTurn: log, dueNotUsed: computeDueNotUsed() } : { turns });
-    if (g !== gen) emit({ dueNotUsed: computeDueNotUsed() });
+    const sid = sessionOf(log.turnId);
+    const sess = sessions.get(sid);
+    if (sess) sess.turns = sess.turns.map(t => (t.turnId === log.turnId ? log : t));
+    if (sid !== sessionId || !sess) return;   // 已經開了新的一局：畫面不動
+    emit({ turns: sess.turns, ...(g === gen ? { lastTurn: log } : {}) });
+    emit({ dueNotUsed: computeDueNotUsed() });
+  };
+
+  const findTurn = (tid: string) => sessions.get(sessionOf(tid))?.turns.find(t => t.turnId === tid);
+  const writeResults = async (tid: string) => {
+    const writes = pendingWrites.get(tid);
+    if (!writes) return;
+    try {
+      await deps.recordResults(writes, tid);
+      pendingWrites.delete(tid);
+      const t = findTurn(tid);
+      if (t?.saveFailed) updateTurn({ ...t, saveFailed: false }, gen);
+    } catch (err) {
+      console.warn('[情境接話] 判定寫入失敗:', err);
+      const t = findTurn(tid);
+      if (t) updateTurn({ ...t, saveFailed: true }, gen);
+    }
+    persist(sessionOf(tid));
   };
 
   const judgeTurn = async (g: number, id: string, blob: Blob) => {
@@ -253,7 +301,15 @@ export function createSceneGame(deps: SceneGameDeps) {
       return;
     }
     log = { ...log, transcript };
+    if (g !== gen) {
+      // 已停止：不再送判定（省免費額度）
+      log = { ...log, pending: false, error: '已停止，這一句沒有判定' };
+      updateTurn(log, g);
+      persist(sessionOf(id));
+      return;
+    }
     updateTurn(log, g);
+    if (isLast) requestOpener(view.imageIndex + 1);
     const all = deps.patterns();
     const candidates = pickJudgeCandidates(transcript, all, imageTargets, deps.now(), deps.anchor);
     const req = asReq(candidates);
@@ -282,13 +338,14 @@ export function createSceneGame(deps: SceneGameDeps) {
       ...log, used, replyFits: res.replyFits !== false, replyNoteZh: res.replyNoteZh, toneNoteZh: res.toneNoteZh, betterReplyEn: res.betterReplyEn,
       noContent: !!res.noContent, recognitionSuspect: !!res.recognitionSuspect, model: res.model, pending: false,
     };
-    // 寫入（停止後晚到也照樣寫入）
-    if (used.length) {
-      deps.recordResults(used.map(u => ({ patternId: u.patternId, result: mapUseResult(u.verdict, u.hinted) })), id)
-        .catch(err => console.warn('[情境接話] 判定寫入失敗:', err));
-    }
     updateTurn(log, g);
-    persist();
+    // 寫入（停止後晚到也照樣寫入）；失敗要讓使用者看到並可重試（Codex 🟠）
+    if (used.length) {
+      const writes = used.map(u => ({ patternId: u.patternId, result: mapUseResult(u.verdict, u.hinted) }));
+      pendingWrites.set(id, writes);
+      void writeResults(id);
+    }
+    persist(sessionOf(id));
     if (g !== gen) return;
     // 對方說洩漏 → 移出目標
     (res.removedTargets || []).forEach(code => {
@@ -319,9 +376,10 @@ export function createSceneGame(deps: SceneGameDeps) {
     if (next >= images.length) {
       clearTimers();
       emit({ phase: 'summary', thinking: false, dueNotUsed: computeDueNotUsed() });
-      persist(true);
+      persist(sessionId, true);
       return;
     }
+    requestOpener(next);   // 沒開口、或 AI 沒給下一句而提早結束這張圖時
     if (view.phase !== 'feedback') emit({ phase: 'feedback' });
     const go = () => { pendingAdvance = null; void beginImage(g, next); };
     pendingAdvance = go;
@@ -339,8 +397,9 @@ export function createSceneGame(deps: SceneGameDeps) {
     try {
       res = await openers.get(i)!;
     } catch (err: any) {
-      if (g === gen) fail(err?.message || '對方說產生失敗，按「繼續」再試一次');
       openers.delete(i);
+      current = { partnerEn: '', partnerZh: '', sig: '', lineType: 'statement' };   // 繼續時重新產生這張圖的開場句（不播上一張的舊句子）
+      if (g === gen) fail(err?.message || '對方說產生失敗，按「繼續」再試一次');
       return;
     }
     if (g !== gen || !res) return;
@@ -349,7 +408,6 @@ export function createSceneGame(deps: SceneGameDeps) {
     emit({ targets: imageTargets.map(p => ({ id: p.id, text: p.text, meaningZh: p.meaningZh })) });
     deps.markSceneUsed(images[i].scene.id).catch(() => {});
     current = { partnerEn: res.partnerEn, partnerZh: res.partnerZh, sig: res.sig, lineType: res.lineType };
-    requestOpener(i + 1);
     playPartner(g);
   };
 
@@ -378,6 +436,9 @@ export function createSceneGame(deps: SceneGameDeps) {
       openers = new Map();
       hintedByTurn.clear();
       firstListen = true;
+      current = { partnerEn: '', partnerZh: '', sig: '', lineType: 'statement' };
+      history = [];
+      sessions.set(sessionId, { startedAt: now, auto, turns: [], finished: false });
       emit({ phase: 'loading', auto, imageCount: images.length, turns: [], lastTurn: undefined, notice: undefined, error: undefined, dueNotUsed: dueSnapshot, savedUsages: [], savingUsages: [] });
       await beginImage(gen, 0);
     },
@@ -427,19 +488,52 @@ export function createSceneGame(deps: SceneGameDeps) {
       deps.cancelListen();
       deps.stopPlay();
       emit({ phase: view.turns.length ? 'summary' : 'stopped', thinking: false, dueNotUsed: computeDueNotUsed() });
-      if (sessionId) persist(true);
+      if (sessionId) persist(sessionId, true);
     },
+
+    /** 暫停（切到背景、來電）：停止錄音與播放，回來按「繼續」從這一輪的對方說重新開始 */
+    pause(message = '已暫停，按「繼續」接著玩') {
+      if (!['partner', 'ready', 'listening', 'judging', 'feedback', 'loading'].includes(view.phase)) return;
+      gen++;
+      pendingAdvance = null;
+      fail(message);
+    },
+
+    /** 再聽一次：只在不錄音、不播放時（避免錄到喇叭的聲音、打斷流程）；非同步回來再確認輪次 */
+    replay() {
+      if (!['ready', 'feedback', 'paused'].includes(view.phase) || !view.partnerEn) return;
+      const g = gen;
+      const text = view.partnerEn;
+      deps.speechUrl(text).then(url => {
+        if (!url || g !== gen || view.partnerEn !== text || !['ready', 'feedback', 'paused'].includes(view.phase)) return;
+        deps.play(url, () => {});
+      }).catch(() => {});
+    },
+
+    /** 判定寫入失敗的那一輪：以相同 turnId 重試（不會重複 +1） */
+    retrySave(tid: string) { return writeResults(tid); },
 
     /** 存進句庫：存的期間鎖住；同一輪同一句型只存一筆（盤點 F-7） */
     async saveUsage(turnIdArg: string, patternId: string, text: string) {
       const key = `${turnIdArg}_${patternId}`;
       if (usageDone.has(key)) return;
+      // 一句用到多個句型時只存到使用者選的那一個（需求 4）
+      if ([...usageDone, ...usageInFlight.keys()].some(k => k.startsWith(`${turnIdArg}_`))) return;
       const inflight = usageInFlight.get(key);
       if (inflight) return inflight;
       const turn = view.turns.find(t => t.turnId === turnIdArg);
       emit({ savingUsages: [...view.savingUsages, key] });
       const p = deps.saveUsage({ turnId: turnIdArg, patternId, text: text.trim().slice(0, 300), sceneId: turn?.sceneId || '' })
-        .then(() => { usageDone.add(key); emit({ savedUsages: [...view.savedUsages, key] }); })
+        .then(() => {
+          usageDone.add(key);
+          emit({ savedUsages: [...view.savedUsages, key], notice: undefined });
+          const t = findTurn(turnIdArg);
+          if (t) { updateTurn({ ...t, savedTo: patternId }, gen); persist(sessionOf(turnIdArg)); }
+        })
+        .catch(err => {
+          console.warn('[情境接話] 存進句庫失敗:', err);
+          emit({ notice: '存進句庫失敗，請再按一次' });
+        })
         .finally(() => { usageInFlight.delete(key); emit({ savingUsages: view.savingUsages.filter(k => k !== key) }); });
       usageInFlight.set(key, p);
       return p;
