@@ -2,7 +2,7 @@
 
 - **級別**：大（取代語言模型分頁核心機制、新增 Firestore 資料、重要 AI 提示詞；擁有者 2026-12-26 核准需求並同意開規劃）
 - **PR**：#71（本 PR 只放規劃；實作分 4 個 PR，見「分批」）
-- **狀態**：規劃中
+- **狀態**：規劃完成，等擁有者核准
 - **需求來源**：專案 Knowledge《Huanux-接話遊戲-需求草稿》（2026-12-26 定案版）；以下「已確認」皆為擁有者 2026-12-26 決定，不可違反
 
 ## 目標
@@ -123,7 +123,7 @@
 
 **判定 `sceneTurn`**
 - **固定字比對**（DeepSeek：三個機制共同依賴，需先定義；純函式 `patternTokens`／`matchPattern`，放 `netlify/shared/`，前後端共用並測試）
-  - 句型文字轉小寫、去標點、展開縮寫；**佔位詞清單**整段視為可替換：方括號 `[...]`、`sb`、`sth`、`someone`、`something`、`sb's`、`one's`、`V`、`V-ing`、`+ V`、`…`／`...`，以及**動詞位置**的 `do`／`doing`：緊接在 `to`、`sb`／`sth`／`someone`／`something` 之後，或後面接 `sth`／句尾（涵蓋 make sb do sth、look forward to doing sth；句首的 do you mind 不受影響）（沿用萃取提示詞的佔位慣例 `prompts.ts`；退回判斷 N1 🔴、第 2 輪 🟠）；其餘字為「固定字」
+  - 句型文字轉小寫、去標點、展開縮寫；**佔位詞清單**整段視為可替換：方括號 `[...]`、`sb`、`sth`、`someone`、`something`、`sb's`、`one's`、`V`、`V-ing`、`+ V`、`…`／`...`，以及**動詞位置**的 `do`／`doing`：緊接在 `to`、`sb`／`sth`／`someone`／`something` 之後，或後面接 `sth`／句尾（涵蓋 make sb do sth、look forward to doing sth；句首的 do you mind 不受影響；例外：固定片語 have to do with、do with 的 do 是固定字）（沿用萃取提示詞的佔位慣例 `prompts.ts`；退回判斷 N1 🔴、第 2 輪 🟠）；其餘字為「固定字」
   - 縮寫 `'s` 同時試 is 與 has（it's been 對得到 it has been）
   - be／have／do 的各種形式（am／is／are／was／were／'m／'s／'re／has／had／did…）視為同一個字；其他動詞允許 -s／-ed／-ing 變化，並內建**不規則動詞表**（break／broke／broken、run／ran、catch／caught…）
   - 「實詞」＝固定字中排除功能字（to、that、the、a、of、in、on、at、for、be／have／do 各形式…）
@@ -274,7 +274,7 @@
 **③ 情境接話**
 10. `matchPattern`：方括號與 sb／sth／V 佔位、動詞位置的 do／doing（make sb do sth、look forward to doing sth；do you mind 的 do 是固定字）、's 試 is 與 has、be／have／do 變化、不規則動詞（broke the ice）、-s／-ed／-ing、缺字與調換為 partial、實詞 < 3 只認 full、諺語變體與前半句為 proverb（✅）
 11. 判定候選：full／proverb → partial → 出題目標 → 其他到期，最多 15 個；16 個以上到期句型時使用非到期句型（含非到期諺語用變體）仍判得到（✅）
-12. `sceneTurn` 整理：表外 patternId、表外 verdict、evidence 不在逐字稿或比對不符 → 丟掉；漏固定字或調換的結構錯能判 wrong；諺語變體用錯意思或時機能判 wrong；wrong 缺 wrongType 或只差易混淆字 → 降為 better 後須 full 才保留；'m／'s 不降級（✅）
+12. `sceneTurn` 整理：表外 patternId、表外 verdict、evidence 不在逐字稿或比對不符 → 丟掉；漏固定字或調換的結構錯能判 wrong；諺語變體用錯意思或時機能判 wrong；wrong 缺 wrongType 或只差易混淆字 → 降為 better 後須 full／proverb 才保留；'m／'s 不降級（✅）
 13. 對方說防洩漏：用到到期句型固定字 → 重產，仍用到 → 移出目標（✅）
 14. 時序：晚到的判定不改畫面、不推進；停止後計時與回呼不再作用；看提示只算看過的那個句型；存進句庫重複按只存一筆（✅）
 15. 錄音：收音逾時走 PR #70 方案 B；8 秒自對方語音結束起算；沒開口不算連續停止（✅）
@@ -310,6 +310,7 @@
 
 ## 進度紀錄
 - 2026-12-26：建立規劃文件（架構盤點由 Explore 子代理完成）
+- 2026-12-26：退回判斷第 3 輪（最後一輪）：沒有尚未處理的 🔴／🟠；2 條 🟡（驗收 12 與降級規則一致、have to do with 例外）已修正。規劃報告交擁有者
 - 2026-12-26：Codex 第 3 輪 2 條 🟠（proverb 未納入候選與 wrong 驗證路）已修正
 - 2026-12-26：退回判斷第 2 輪：N1～N6、S-7 已處理；新增 1 條 🟠（非句尾的 do／doing 佔位）＋2 條 🟡（短句型漏判取捨、's 兩義），已修正
 - 2026-12-26：退回判斷第 1 輪：N1 🔴（佔位詞、不規則動詞、諺語）、N2～N6 🟠、S-7 決定清單 → 全部修正；補回驗收條件段落（前一次改寫時誤刪）；Codex 第 2 輪 1 條 🟠（諺語變體）併入 N1 處理
