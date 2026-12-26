@@ -323,6 +323,7 @@
 - 2026-12-26：擁有者核准需求（見上方「已確認的需求」）並同意開規劃；PR #69 暫停併入
 
 ## 進度紀錄
+- 2026-12-26：第 ④a 批（PR #75）審查第 1 輪：Codex 🟠 複述沒有「疑似辨識錯誤不判用錯」、🟠 排程寫入失敗沒提示 → 修正（提示詞要回 recognitionSuspect／noContent、複述畫面可用相同 turnId 重試）；子代理 🟠 evidence 指示與教材「原文」撞名、判定被改掉時說明矛盾 → 修正；🟡 複述用對但句型還沒造過句時不加活用度（符合需求 5「正在練習＝至少造過一句」）、④a～④b 之間舊維持卡不再被延後（短期、已知）；Gemini 無意見
 - 2026-12-26：第 ③b 批 PR #74 已由擁有者 Merge（擁有者選擇先做 ④、iPhone 試用並行）。第 ④ 批拆成 ④a（F：舊功能連動，畫面幾乎不變）與 ④b（E：畫面、勳章、階段一起切換；依盤點 S-6 勳章不可早於畫面）。④a 分支 `ai/lm-revamp-switch`：驗收測試 commit `22fb0cf`；實作：複述判定契約改用 `normalizeSceneTurn`（evidence、wrongType、易混淆降級、`matchPattern`），回饋帶 `contract: 2`；`saveRetell` 用 `recordPatternResults`（turnId `retell:{紀錄 id}`，舊契約的用錯不影響排程），不再呼叫 `postponeMaintenance`；重逢只記錄；`pickTargetPatterns` 看 `getUsageCount`
 - 2026-12-26：第 ③b 批審查第 3 輪：Codex、Gemini 都沒有意見；已合入最新 main。等擁有者在 iPhone 預覽網站試用（驗收 17、18）後 Merge PR #74；之後第 ④ 批
 - 2026-12-26：第 ③b 批審查第 2 輪：Codex 🔴 回饋／判定中暫停後重答同一輪（turnId 重用）、🟠 上一局開場句晚到失敗改動新局、🟠 載入下一張時暫停後播上一張句子 → 修正：暫停依階段記住「繼續」要做什麼（重播這一輪／重新載入這張圖／走判定後的下一步），判定中暫停等判定完成；Gemini 無意見

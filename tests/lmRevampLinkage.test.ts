@@ -92,3 +92,28 @@ describe('驗收 21：複述用對＝情境接話用對；用錯（新契約）�
     expect(read('src/services/retell.ts')).not.toMatch(/getMasteredCount/);
   });
 });
+
+describe('審查第 1 輪補充（Codex、子代理）', () => {
+  it('疑似辨識錯誤 → 不判用錯（與情境接話相同）', async () => {
+    ai.text = JSON.stringify({ coverage: { covered: [], missed: [] }, corrections: [], modelAnswer: '', comment: '', contentScore: 0, languageScore: 0, recognitionSuspect: true,
+      patternUsage: [{ id: 'salt', status: 'incorrect', wrongType: 'structure', evidence: 'take it with salt' }] });
+    const { default: handler } = await import('../netlify/functions/ai-text');
+    const d = await (await handler(post({ segmentText: 'text', transcript: 'take it with salt', targetPatterns: targets }))).json();
+    expect(d.patternUsage.find((u: any) => u.id === 'salt').status).toBe('unused');
+  });
+  it('判定被後端改掉時，不沿用 AI 原本的說明', async () => {
+    const d = await run('nothing here', [{ id: 'ice', status: 'correct', evidence: 'broke the ice', note: '自然地用到了' }]);
+    const u = d.patternUsage.find((x: any) => x.id === 'ice');
+    expect(u.status).toBe('unused');
+    expect(u.note).not.toContain('自然地用到了');
+  });
+  it('排程寫入失敗 → 回傳待重試資料（相同 turnId）', async () => {
+    const mod = await import('../src/services/patternReviewWrites');
+    (mod.recordPatternResults as any).mockRejectedValueOnce(new Error('offline'));
+    const { saveRetell } = await import('../src/services/retell');
+    const pending = await saveRetell({ materialId: 'm', segmentIndex: 0, segmentTitle: 't', transcript: 'x', targetPatterns: [], createdAt: 1,
+      feedback: { contract: 2, coverage: { covered: [], missed: [] }, corrections: [], modelAnswer: '', comment: '', contentScore: 0, languageScore: 0,
+        patternUsage: [{ id: 'a', status: 'correct', note: '' }] } as any });
+    expect(pending).toEqual({ turnId: 'retell:R1', results: [{ patternId: 'a', result: 'correct' }] });
+  });
+});

@@ -121,8 +121,16 @@ export async function reviewRetell(segmentText: string, transcript: string, targ
   return reviewRetellWithAi(segmentText.slice(0, 8000), transcript.slice(0, 5000), targetPatterns);
 }
 
+/** 複習排程寫入失敗時，畫面用這個以相同 turnId 重試（不會重複計算） */
+export interface RetellSchedulePending { turnId: string; results: { patternId: string; result: PatternUseResult }[] }
+
+export async function retryRetellSchedule(p: RetellSchedulePending): Promise<void> {
+  await recordPatternResults(p.results, p.turnId, REVAMP_START);
+}
+
 // 存下這次複述；用對＝情境接話用對（活用度 +1、算一次複習），用錯（新判定契約才算）退兩格（語言模型改版 F）
-export async function saveRetell(record: Omit<RetellRecord, 'id'>): Promise<void> {
+// 回傳：排程寫入失敗時的待重試資料（成功或沒有要寫的就是 null）
+export async function saveRetell(record: Omit<RetellRecord, 'id'>): Promise<RetellSchedulePending | null> {
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error('請先登入');
   const ref = await addDoc(collection(db, `${userBase(uid)}/retells`), record);
@@ -133,12 +141,15 @@ export async function saveRetell(record: Omit<RetellRecord, 'id'>): Promise<void
     if (usage.status === 'correct') results.push({ patternId: usage.id, result: 'correct' });
     else if (usage.status === 'incorrect' && verified) results.push({ patternId: usage.id, result: 'wrong' });
   }
+  let pending: RetellSchedulePending | null = null;
   if (results.length) {
+    const turnId = `retell:${ref.id}`;
     try {
       // 同一筆複述紀錄重送不會重複計算（turnId 去重）
-      await recordPatternResults(results, `retell:${ref.id}`, REVAMP_START, now);
+      await recordPatternResults(results, turnId, REVAMP_START, now);
     } catch (err) {
       console.warn('[複述] 寫入複習排程失敗:', err);
+      pending = { turnId, results };
     }
   }
   // 舊欄位「自發使用」照舊累計（畫面仍會顯示）
@@ -153,6 +164,7 @@ export async function saveRetell(record: Omit<RetellRecord, 'id'>): Promise<void
       console.warn('[複述] 記錄自發使用失敗:', err);
     }
   }
+  return pending;
 }
 
 export async function listRetells(materialId: string): Promise<RetellRecord[]> {

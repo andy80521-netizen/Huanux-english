@@ -583,6 +583,8 @@ export default async (req: Request) => {
             const rawUsage = Array.isArray(parsed?.patternUsage) ? parsed.patternUsage : [];
             const candidates = targetPatterns.map((p: any, i: number) => ({ code: `P${i + 1}`, id: p.id, text: p.text, category: p.category }));
             const judged = normalizeSceneTurn({
+                recognitionSuspect: parsed?.recognitionSuspect === true,   // 疑似辨識錯誤時不判用錯（與情境接話相同；Codex）
+                noContent: parsed?.noContent === true,
                 used: rawUsage.map((u: any) => {
                     const c = candidates.find((x: any) => x.id === u?.id);
                     if (!c || (u?.status !== 'correct' && u?.status !== 'incorrect')) return null;
@@ -590,11 +592,17 @@ export default async (req: Request) => {
                 }).filter(Boolean),
             }, { candidates, transcript });
             const patternUsage = targetPatterns.map((p: any) => {
-                const u = rawUsage.find((x: any) => x && x.id === p.id);
                 const j = judged.used.find(x => x.patternId === p.id);
+                const u = rawUsage.find((x: any) => x && x.id === p.id && (!j || String(x.evidence || '').trim() === j.evidence)) || rawUsage.find((x: any) => x && x.id === p.id);
                 const status = !j ? 'unused' : j.verdict === 'wrong' ? 'incorrect' : 'correct';
+                // 判定被後端改掉時，不沿用 AI 原本的說明（避免標籤與說明矛盾；子代理 🟠）
+                const changed = String(u?.status || 'unused') !== status;
+                const note = !changed ? String(u?.note || '').trim().slice(0, 300)
+                    : status === 'unused' && u?.status === 'correct' ? '系統沒有在你的複述裡找到這個句型的完整用法'
+                    : status === 'correct' && u?.status === 'incorrect' ? '這裡的差異可能是語音辨識造成的，不算用錯'
+                    : '';
                 return {
-                    id: p.id, status, note: String(u?.note || '').trim().slice(0, 300),
+                    id: p.id, status, note,
                     ...(j ? { evidence: j.evidence } : {}), ...(j?.wrongType ? { wrongType: j.wrongType } : {}), ...(j?.corrected ? { corrected: j.corrected } : {}),
                 };
             });
