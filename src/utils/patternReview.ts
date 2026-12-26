@@ -67,7 +67,14 @@ export function effectiveReview(
   pattern: Pick<LanguagePattern, 'id' | 'exampleSentences'> & { review?: PatternReview },
   anchor: number,
 ): PatternReview | null {
-  if (pattern.review) return pattern.review;
+  if (pattern.review) {
+    // ①～③ 之間造第一句的句型：排程早於改版上線、還沒被判定過 → 跟舊句型一樣分散到上線後 7 天內（第 ① 批審查留給 ③）
+    const r = pattern.review;
+    if (!r.lastReviewedAt && (Number(r.level) || 0) === 0 && typeof r.dueAt === 'number' && r.dueAt < anchor) {
+      return { ...r, dueAt: Math.max(r.dueAt, legacyVirtualDueAt(pattern.id, anchor)) };
+    }
+    return r;
+  }
   if (checkedCount(pattern.exampleSentences) === 0) return null;
   return { level: 0, dueAt: legacyVirtualDueAt(pattern.id, anchor) };
 }
@@ -97,7 +104,8 @@ export function computePatternResultUpdate(
   const stored = data.review;
   // 沒有排程、也沒有已檢查句子 → 不是正在練習的句型，不建立排程（呼叫端應先篩選）
   if (!stored && checkedCount(data.exampleSentences) === 0) return null;
-  const dueAt = typeof stored?.dueAt === 'number' && Number.isFinite(stored.dueAt) ? stored.dueAt : legacyVirtualDueAt(data.id, anchor);
+  const eff = stored && typeof stored.dueAt === 'number' && Number.isFinite(stored.dueAt) ? effectiveReview({ ...data, review: stored }, anchor) : null;
+  const dueAt = eff ? eff.dueAt : legacyVirtualDueAt(data.id, anchor);
   const current: PatternReview = stored
     ? { ...stored, level: clampLevel(stored.level), dueAt, appliedTurnIds: Array.isArray(stored.appliedTurnIds) ? stored.appliedTurnIds : [] }
     : { level: 0, dueAt };
