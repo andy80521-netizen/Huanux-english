@@ -549,7 +549,9 @@ export default async (req: Request) => {
                 typeof segmentText !== 'string' || segmentText.length < 1 || segmentText.length > 8000 ||
                 typeof transcript !== 'string' || transcript.trim().length < 1 || transcript.length > 5000 ||
                 !Array.isArray(targetPatterns) || targetPatterns.length > 5 ||
-                !targetPatterns.every((p: any) => p && typeof p.id === 'string' && p.id.length >= 1 && p.id.length <= 100 && typeof p.text === 'string' && p.text.length <= 300 && typeof p.meaningZh === 'string' && p.meaningZh.length <= 500)
+                !targetPatterns.every((p: any) => p && typeof p.id === 'string' && p.id.length >= 1 && p.id.length <= 100 && typeof p.text === 'string' && p.text.length <= 300 && typeof p.meaningZh === 'string' && p.meaningZh.length <= 500
+                    && (p.category === undefined || (typeof p.category === 'string' && p.category.length <= 30))
+                    && (p.usageContext === undefined || (typeof p.usageContext === 'string' && p.usageContext.length <= 500)))
             ) {
                 return json(400, { error: '輸入格式不正確' });
             }
@@ -576,12 +578,25 @@ export default async (req: Request) => {
                     note: String(c.note || '').trim().slice(0, 300)
                 }))
                 .slice(0, 5);
-            // 每個建議句型都要有一筆；AI 沒回或狀態不合法的一律視為沒用到
+            // 每個建議句型都要有一筆；判定以情境接話同一套規則驗證（語言模型改版 F、驗收 21）：
+            // evidence 要在複述逐字稿裡、比對得到句型；用錯要有 wrongType；只差易混淆字或缺 wrongType 降為用對（須完整比對）
             const rawUsage = Array.isArray(parsed?.patternUsage) ? parsed.patternUsage : [];
+            const candidates = targetPatterns.map((p: any, i: number) => ({ code: `P${i + 1}`, id: p.id, text: p.text, category: p.category }));
+            const judged = normalizeSceneTurn({
+                used: rawUsage.map((u: any) => {
+                    const c = candidates.find((x: any) => x.id === u?.id);
+                    if (!c || (u?.status !== 'correct' && u?.status !== 'incorrect')) return null;
+                    return { code: c.code, verdict: u.status === 'incorrect' ? 'wrong' : 'correct', evidence: u.evidence, wrongType: u.wrongType, corrected: u.corrected, noteZh: u.note };
+                }).filter(Boolean),
+            }, { candidates, transcript });
             const patternUsage = targetPatterns.map((p: any) => {
                 const u = rawUsage.find((x: any) => x && x.id === p.id);
-                const status = ['correct', 'incorrect', 'unused'].includes(u?.status) ? u.status : 'unused';
-                return { id: p.id, status, note: String(u?.note || '').trim().slice(0, 300) };
+                const j = judged.used.find(x => x.patternId === p.id);
+                const status = !j ? 'unused' : j.verdict === 'wrong' ? 'incorrect' : 'correct';
+                return {
+                    id: p.id, status, note: String(u?.note || '').trim().slice(0, 300),
+                    ...(j ? { evidence: j.evidence } : {}), ...(j?.wrongType ? { wrongType: j.wrongType } : {}), ...(j?.corrected ? { corrected: j.corrected } : {}),
+                };
             });
             result = {
                 coverage: {
@@ -593,7 +608,8 @@ export default async (req: Request) => {
                 modelAnswer: String(parsed?.modelAnswer || '').trim().slice(0, 600),
                 comment: String(parsed?.comment || '').trim().slice(0, 600),
                 contentScore: clampScore(parsed?.contentScore),
-                languageScore: clampScore(parsed?.languageScore)
+                languageScore: clampScore(parsed?.languageScore),
+                contract: 2   // 新判定契約：用錯已驗證，可以影響複習排程
             };
         } else if (task === 'analyzeSentence') {
             // 句子全面解析（docs/plans/sentence-analysis.md）：一次產生 A～G，整體 50 秒截止

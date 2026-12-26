@@ -129,6 +129,7 @@ export default function RetellFeedbackPanel({ feedback, targetPatterns, onPlayMo
                 <span className={`mt-0.5 w-14 shrink-0 rounded-full border border-transparent py-0.5 text-center text-[11px] font-medium ${label.className}`}>{label.text}</span>
                 <div className="flex min-w-0 flex-col gap-0.5">
                   <p lang="en" className="font-reading text-base leading-snug text-ink break-words">{p?.text || u.id}</p>
+                  {u.corrected && u.status === 'incorrect' && <p lang="en" className="text-xs leading-relaxed text-ink break-words">更好的說法：{u.corrected}</p>}
                   {u.note && <p className="text-xs leading-relaxed text-muted">{u.note}</p>}
                 </div>
               </div>

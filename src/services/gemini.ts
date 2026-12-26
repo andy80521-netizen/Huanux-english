@@ -553,7 +553,9 @@ export async function classifyPatterns(
 export interface RetellFeedback {
   coverage: { covered: string[]; missed: string[] };
   corrections: { original: string; better: string; note: string }[];
-  patternUsage: { id: string; status: 'correct' | 'incorrect' | 'unused'; note: string }[];
+  patternUsage: { id: string; status: 'correct' | 'incorrect' | 'unused'; note: string; evidence?: string; wrongType?: string; corrected?: string }[];
+  /** 2＝與情境接話同一套判定規則（語言模型改版 F）；舊紀錄沒有這個欄位 */
+  contract?: number;
   modelAnswer: string;
   comment: string;
   contentScore: number;
