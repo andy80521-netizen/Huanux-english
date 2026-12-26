@@ -95,4 +95,17 @@ export interface LanguagePattern {
   unlockedGroups: number;       // 目前解鎖到第幾組（0-9）
   related?: { id: string; type: 'variant' | 'synonym' }[]; // 相關句型（變體／近義），萃取時由 AI 比對產生
   maintenance?: { level: number; dueAt: number; lastReviewedAt?: number }; // 維持複習（精熟 10 句後開始）：level＝連續通過次數，dueAt＝下次到期（雪梨日）
+  // ── 語言模型改版（docs/plans/lm-revamp.md）；舊句型沒有這些欄位時以預設值讀取 ──
+  appliedCount?: number;        // 情境接話／複述用對的累計次數（活用度＝已檢查句數＋appliedCount）
+  review?: PatternReview;       // 句型層級間隔複習
+  badgeTierEarned?: 'usable' | 'proficient' | 'mastered'; // 已取得的最高勳章（第 ④ 批起寫入，只升不降）
+}
+
+/** 句型層級間隔複習（docs/plans/lm-revamp.md B） */
+export interface PatternReview {
+  level: number;                // 間隔表索引：0＝2 天、1＝4、2＝8、3＝30、4＝90、5＝180
+  dueAt: number;                // 下次到期（addSydneyCalendarDays 產生的時間戳，以雪梨日判斷）
+  lastReviewedAt?: number;
+  lastResult?: 'correct' | 'hint' | 'wrong';
+  appliedTurnIds?: string[];    // 最近套用過的輪次 id（同一輪不重複套用）
 }

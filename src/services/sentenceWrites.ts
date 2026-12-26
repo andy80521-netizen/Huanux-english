@@ -1,6 +1,7 @@
 import { doc, runTransaction } from 'firebase/firestore';
 import { db, auth, appId } from '../firebase';
-import { PatternExampleSentence } from '../types';
+import { PatternExampleSentence, PatternReview } from '../types';
+import { firstReviewIfNeeded } from '../utils/patternReview';
 
 // 注意：mutate 可能因 transaction 重試而被呼叫多次，mutate 不可有副作用
 export async function updatePatternSentences(
@@ -28,7 +29,13 @@ export async function updatePatternSentences(
       return null;
     }
 
-    tx.update(patternRef, { exampleSentences: next });
+    // 語言模型改版：造完第一句（已檢查句數 0→1）且還沒有 review → 同一筆交易寫入「隔天到期」（docs/plans/lm-revamp.md A）
+    const firstReview = firstReviewIfNeeded(current, next, data?.review as PatternReview | undefined, Date.now());
+    if (firstReview) {
+      tx.update(patternRef, { exampleSentences: next, review: firstReview });
+    } else {
+      tx.update(patternRef, { exampleSentences: next });
+    }
     return next;
   });
 }
