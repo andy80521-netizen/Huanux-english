@@ -14,10 +14,12 @@ export interface SilenceState {
   heardSpeech: boolean;
   /** 這段安靜從何時開始；正在出聲時為 null */
   silentSince: number | null;
+  /** 開口前最多等多久（預設 PRE_SPEECH_TIMEOUT_MS；情境接話用 8 秒，docs/plans/lm-revamp.md D） */
+  preSpeechMs?: number;
 }
 
-export function shouldStopForSilence({ now, startedAt, heardSpeech, silentSince }: SilenceState): boolean {
+export function shouldStopForSilence({ now, startedAt, heardSpeech, silentSince, preSpeechMs = PRE_SPEECH_TIMEOUT_MS }: SilenceState): boolean {
   if (silentSince === null) return false;
-  if (!heardSpeech) return now - startedAt > PRE_SPEECH_TIMEOUT_MS;
+  if (!heardSpeech) return now - startedAt > preSpeechMs;
   return now - silentSince > MID_SPEECH_SILENCE_MS;
 }

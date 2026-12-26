@@ -323,6 +323,7 @@
 - 2026-12-26：擁有者核准需求（見上方「已確認的需求」）並同意開規劃；PR #69 暫停併入
 
 ## 進度紀錄
+- 2026-12-26：第 ③a 批 PR #73 已由擁有者 Merge。③b（情境接話畫面）分支 `ai/lm-revamp-dialogue-ui`：驗收測試 commit `4c184d9`；實作：`src/utils/sceneGame.ts`（一局的流程與時序，不碰 DOM，可測）、`src/utils/sceneRecorder.ts`（三道麥克風保護＋方案 B）、`src/services/sceneDialogue.ts`（呼叫、`sceneSessions`、`usages`、`lastUsedAt`）、`SceneDialogueView.tsx`、語言模型分頁新增「情境接話」；`REVAMP_START`＝2026-12-27；①～③ 之間造的句型排程早於上線時取虛擬到期日；`silenceDetection` 開口前等待可設定
 - 2026-12-26：第 ③a 批審查第 3 輪：Codex、Gemini 都沒有意見；已合入最新 main，等擁有者 Merge PR #73；之後做 ③b（情境接話畫面，`REVAMP_START` 在 ③b 定值）
 - 2026-12-26：第 ③a 批審查第 2 輪：Codex、Gemini 🟠 殘字過濾誤刪不規則原形（went→go）、句型端與副詞插入時 `'s` 沒有 has 解讀 → 修正（只過濾猜測詞幹、句型端保留兩義、逐字稿端跳過副詞看完成式）
 - 2026-12-26：第 ③a 批（PR #73）審查第 1 輪：Codex 2 條 🟠（重產失敗回洩漏句、validate 沒驗完整契約）、Gemini 無；子代理 🔴 佔位詞多收了 time／place／person／number 等真字 → 只留規劃清單；🟠 詞形還原過寬（used→us、evening→even）、`'s` 一律當 has、易混淆字降級拿片段比整句、Groq 慢時 Gemini 沒機會 → 全部修正；🟡 相鄰固定字之間最多插入 2 個副詞、code 大小寫、空逐字稿不呼叫 AI、錯誤訊息區分額度與格式、歷史換行壓平、沒被指定問句不改類型 → 修正。給 ③b 的介面注意：逐字稿前端先截到 600 字、`removedTargets` 是 P 編號、`nextPartnerEn` 可能沒有（要備案）、寫入用前端自己的 id 對照、對方說簽章（`SCENE_LINE_SECRET`，未設定時用 `GEMINI_API_KEY`）只是門檻不是安全邊界

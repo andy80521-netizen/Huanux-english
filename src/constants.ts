@@ -10,6 +10,10 @@ export interface VocabItem {
   isHidden: boolean;
 }
 
+/** 語言模型改版 ③（情境接話）上線的雪梨日（docs/plans/lm-revamp.md A「第一次到期日」）：
+ * 改版前的舊句型第一次到期日分散在這天之後 1～7 天 */
+export const REVAMP_START = Date.UTC(2026, 11, 27, 1, 0, 0);   // 2026-12-27 雪梨中午
+
 export const INITIAL_COURSES = ["口說練習", "澳式口說"];
 
 export const INITIAL_DATA: VocabItem[] = [
