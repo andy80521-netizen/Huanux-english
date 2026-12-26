@@ -77,6 +77,7 @@
 - **對方說快取**：`scenes/{sceneId}/openers/{hash}`
 - **接話紀錄**：`sceneSessions/{sessionId}`（sessionId＝`Date.now()`＋亂數，不用模組計數器；盤點 F-4）：每輪的對方說、逐字稿、判定、修正、看提示的句型、存到哪個句型（`savedTo`）
   - 逐字稿永久保存、目前沒有刪除方式（🟡，見「需要擁有者決定」）
+- **`review` 何時建立**（DeepSeek 釐清）：①造完第一句（交易內已檢查句數 0→1 且沒有 `review`）→ 寫入 `{ level: 0, dueAt: 隔天 }`；②舊句型（改版前已有句子、沒有 `review`）→ 讀取時用虛擬到期日，第一次被判定時才寫入
 - **第一次到期日**：
   - 常數 `REVAMP_START`（改版 ③ 上線的雪梨日）為錨點：舊句型虛擬到期日＝`REVAMP_START + hash(patternId) % 7 + 1` 天，讀取時計算、結果固定（盤點 D-1、F-2）
   - 第一次被判定時才在交易內寫入 `review`
@@ -89,7 +90,7 @@
   - 到期且用對 → `level = min(level+1, 5)`，`dueAt = now + INTERVALS[level]` 天
   - 看提示後用對 → `level` 不變，`dueAt = now + INTERVALS[level]` 天
   - 用錯（不論是否到期）→ `level = max(level-2, 0)`，`dueAt = now + INTERVALS[level]` 天
-  - 未到期但用對 → `level` 不變，`dueAt = max(dueAt, now + INTERVALS[level] 天)`（提早用對不升級）
+  - 未到期但用對 → **`review` 不變**（只加活用度；DeepSeek：推延 dueAt 會變成「提早練反而延後複習」）
 - 例：第一次到期日用對 → 4 天後 → 8 → 30 → 90 → 180；在 30 天那級用錯 → 4 天後（與擁有者核准的例子一致）
 - `isOverdue`：以雪梨日差計算（> 7 天）
 - **一律在交易內讀最新 `review` 再算**（同一局第 1、3 張圖都用對同一句型不會連升兩級；盤點 F-1）
@@ -99,7 +100,8 @@
 - `settingEn` 撰寫規則沿用 `buildSentenceScene`：不提文字、招牌、螢幕、logo、真人姓名；人物中景、淺景深；教材產生的情境後端再過濾 sign／label／screen／menu／poster 等字，有就重產（盤點 P-9）
 - 教材情境：從最近 3 份跟讀教材產生 1～2 個情境描述（不重複既有）
 - 新 Background Function `generate-scene-image`：驗證 ID Token、寫入路徑限定該使用者（比照 `extract-batch`）；沿用 `generateCloudflareImage`；不使用付費
-- 補產：一次最多 5 張、`imageStatus: 'generating'`＋開始時間防兩台裝置重複產；同一情境失敗 3 次標 `failed` 不再補（盤點 P-9）；**練習看圖題優先**，情境補產每次數量小（盤點 S-3）
+- 補產：一次最多 5 張、`imageStatus: 'generating'`＋開始時間防兩台裝置重複產；**練習看圖題優先**，情境補產每次數量小（盤點 S-3）
+- **失敗分類**（Codex 🟠）：額度用完／限流（429、額度錯誤）→ 記 `retryAfter` 為隔天，不計入失敗次數；網路與服務錯誤（5xx、逾時）→ 退避重試，不計入；只有內容被擋等不可恢復錯誤才計入 `imageAttempts`，滿 3 次標 `failed`。`cloudflareImage.ts` 要能回報錯誤類別
 - Cloudflare 每天約可產 170 張（依公開計價估算，需實測），30 張情境庫足夠
 
 ### D. 情境接話（核心）
@@ -119,10 +121,23 @@
 - 對方說只放那句話本身：沿用 PR #69 的去前綴、去 emoji、字數上限（英文 ≤ 20 字）
 
 **判定 `sceneTurn`**
-- **送給 AI 的句型先在後端篩選**（盤點 P-1 🔴）：到期與過期句型一定送；其他正在練習的句型，逐字稿要依序包含它的固定字才送；最多 15 個；句型以短編號（P1、P2…）送出、後端對回真正 id
+- **固定字比對**（DeepSeek：三個機制共同依賴，需先定義；純函式 `patternTokens`／`matchPattern`，放 `netlify/shared/`，前後端共用並測試）
+  - 句型文字轉小寫、去標點、展開縮寫；方括號 `[...]` 整段視為可替換；其餘字為「固定字」
+  - be／have／do 的各種形式（am／is／are／was／were／'m／'s／'re／has／had／did…）視為同一個字；其他動詞允許 -s／-ed／-ing 變化
+  - 結果分三種：`full`（固定字依序全部出現）、`partial`（出現一半以上的固定字，含缺字或順序調換）、`none`
+  - 諺語：常見變體或只說前半句算 `partial` 以上（沿用造句檢查的諺語規則）
+- **判定候選與出題目標分開**（Codex 🟠）：
+  - **出題目標**（給 `sceneOpener` 製造時機）：到期句型依「過期天數多 → 到期日早」排序取前 3 個
+  - **判定候選**（給 `sceneTurn`，最多 15 個，以短編號 P1、P2… 送出、後端對回 id）：①逐字稿 `full` 比對到的句型 ②逐字稿 `partial` 比對到的句型 ③這張圖的出題目標 ④其他到期句型依同一排序補滿；超過 15 個時依此順序截斷（DeepSeek：優先序寫死）
+- 沒有任何正在練習的句型 → 不能開局，顯示「先到句型庫造一句」；有圖的情境不到 5 張 → 不足的用「只有文字的情境卡」（Gemini：冷啟動）
 - 改用 `callQualityTextTimed`（截止約 15 秒）＋`validate` 跑完整整理函式（盤點 P-2）
 - **只判最後一句**，前面的對話只當上下文；前端送來的歷史限制輪數與字數，對方說只接受後端產生過的；逐字稿包在分隔標記、上限約 600 字（盤點 P-7）
-- 回傳每筆 `usedPatterns` 都要附 `evidence`（逐字稿原文片段）：後端檢查片段在逐字稿裡、且依序包含句型固定字，不符就丟掉（盤點 P-3 🔴）
+- 回傳每筆 `usedPatterns` 都要附 `evidence`（逐字稿原文片段），後端驗證分兩條路（盤點 P-3 🔴、Codex 🟠）：
+  - `correct`／`better`：片段在逐字稿裡，且 `matchPattern` 為 `full`
+  - `wrong`：片段在逐字稿裡，且 `matchPattern` 為 `full` 或 `partial`（允許經驗證的缺字、順序調換，才能判出結構錯）
+  - 不符合就丟掉這筆
+- **每一輪各自送一次 `sceneTurn`、只判該輪使用者說的話**（DeepSeek 釐清：一張圖 2～3 輪就判 2～3 次）
+- **接不上**：記進該輪紀錄、結算顯示提醒；不影響 `appliedCount`、`review`；句型判定獨立計算（DeepSeek）
 - 判 `wrong` 一定要附 `wrongType`（structure／meaning／timing），缺少或其他值一律降為 `better`（盤點 P-4 🔴）；提示詞逐項列出「不算用錯」的情況，並沿用 checkSentence「不要硬找問題、兩種說法同樣自然不算」
 - **辨識誤差**：後端一份易混淆字組（a／the、can／can't、of／have、's…）；修正句與 evidence 只差這些字時 `wrong` 降為 `better` 並附註「可能是辨識誤差」；新增「疑似辨識錯誤／沒有內容」判定，不判 wrong（盤點 P-5、I-6）
 - **轉文字時不把句型或提示句交給 Whisper 的 prompt**（PR #31 補字地雷；盤點 P-5）
@@ -145,11 +160,13 @@
 - 句型庫卡片、句型詳情、句型重點卡：以活用度、間隔等級與下次複習日取代「已精熟 N/100」、10 段長條、10×10 地圖；句型詳情顯示實戰句庫（`exampleSentences`＋`usages`）
 - 造句頁：取消「第 g 組第 i 句」，改成句庫清單＋造句輸入（檢查、語組、示範例句加入沿用）；新 id 上線
 - 勳章、深度階段、今日複習結算的「新勳章」一起改用活用度（同一批切換，避免 ①～③ 畫面互相矛盾；盤點 S-6）
-- 勳章「已取得保留」：新增 `badgeTiersEarned`（新欄位，不改寫舊資料），擁有者會在切換當下看到大量勳章一次出現（盤點 S-4，見「需要擁有者決定」）
+- 勳章「已取得保留」：每個句型新增 `badgeTierEarned?: 'usable' | 'proficient' | 'mastered'`（跨門檻時寫入、只升不降；DeepSeek：寫明位置）；畫面與勳章房以「活用度推算」與「已記錄」取高者 → 刪句子讓活用度下降也不收回勳章（DeepSeek：活用度不保證只增不減）；擁有者會在切換當下看到大量勳章一次出現（盤點 S-4）
 - 移除 `GroupSelectionView`、`GroupDetailView`、`MasteryMap`、念出來練習入口與死碼；鎖住被移除行為的測試改寫或刪除（清單見「問題盤點結果」S-7）
 
 ### F. 舊功能連動（④，與畫面切換同一批）
-- 複述 `saveRetell`：改為交易內讀最新值；`correct` → `appliedCount +1`＋`applyReviewResult(correct)`；`incorrect` → `applyReviewResult(wrong)`；不再呼叫 `postponeMaintenance`
+- **複述判定契約先與情境接話一致**（Codex 🟠）：`buildReviewRetellPrompt` 與 `reviewRetell` 整理改為同一套 `evidence`、`wrongType`、易混淆字降級、`matchPattern` 驗證規則，之後才讓 `incorrect` 影響排程
+- 複述 `saveRetell`：改為交易內讀最新值；`correct` → `appliedCount +1`＋`applyReviewResult(correct)`；驗證後的 `wrong` → `applyReviewResult(wrong)`；不再呼叫 `postponeMaintenance`
+- 複述挑提示句型 `pickTargetPatterns` 的排序改看 `getUsageCount`（DeepSeek）
 - 重逢 `recordActiveSighting`：拿掉 `postponeMaintenance`，只記 `activeCount`
 - 維持複習：`initMaintenance`／`applyMaintenanceResult`／`postponeMaintenance` 不再被呼叫；`maintenance` 欄位保留不刪
 - ③～④ 之間舊維持卡仍會到期，與新排程並存（短期、已知）；④ 一起移除
@@ -211,6 +228,19 @@
 | F-9 | 🟡 | ③ 期間新舊排程並存 | 只 update 新欄位；舊維持卡 ④ 移除（F） |
 | I-7／I-8／I-9／P-9／S-3 | 🟡 | 回音、Wake Lock、圖片預載、產圖額度與文字、TTS 計費 | 寫進 C、D、G |
 
+## 委員會第一輪（2026-12-26）
+- 有回覆：Gemini 3.8 Flash、DeepSeek v4.1 Flash、Codex（4 條 🟠）
+- 失敗：Nemotron（400）、Poolside（404，已下架）、Grok（402，OpenRouter 額度不足）
+| 來源 | 意見 | 處理 |
+|---|---|---|
+| Codex 🟠 | 結構用錯（缺固定字、順序調換）被 evidence 驗證丟掉 | 兩條驗證路（correct 要 full；wrong 允許 partial） |
+| Codex 🟠 | 到期句型 > 15 個時，自由使用的非到期句型判不到 | 判定候選與出題目標分開、優先序寫死 |
+| Codex 🟠 | 複述沿用舊判定就影響排程 | ④ 先統一複述判定契約 |
+| Codex 🟠 | 額度用完被算成永久失敗 | 失敗分類 |
+| DeepSeek | review 建立時機矛盾、優先序未定、固定字演算法未定義、每輪是否都判、接不上去哪、未到期用對推延 dueAt、勳章記錄位置、活用度會下降、複述挑句型排序、PR #70 前置 | 全部寫進做法（PR #70 已 Merge） |
+| Gemini | 冷啟動（沒有句型、情境庫空）、轉文字＋判定總等待、自動模式等待中 AudioContext 暫停 | 冷啟動寫進 D；等待已有截止時間與文字備案；AudioContext 暫停列 👀 實機測 |
+- 駁回：Gemini 建議第一批就新增 Scene 等型別——併入 ② 即可，不影響
+
 ## 需要擁有者決定（草案，委員會後定稿）
 1. **AI 費用**：Groq 免費額度一天約只夠 1～2 局，之後會依序用 Gemini 免費、Gemma，最後落到**付費**。要允許落到付費嗎？或免費用完就提示「今天的免費額度用完」？建議：**免費用完就提示、不用付費**
 2. **語音費用**：對方說每句都不同，Cloud TTS 免費額度用完會直接計費。建議：**可以接受**（字數少），或先做每日上限
@@ -243,4 +273,5 @@
 
 ## 進度紀錄
 - 2026-12-26：建立規劃文件（架構盤點由 Explore 子代理完成）
+- 2026-12-26：開草稿 PR #71；委員會第一輪（Gemini、DeepSeek）＋Codex 4 條 🟠，全部整合
 - 2026-12-26：問題盤點 5 個子代理（38 條），全部寫進做法；分批改為「① 畫面不變 → ② 情境庫 → ③ 情境接話 → ④ 畫面、勳章、連動一起切換」
