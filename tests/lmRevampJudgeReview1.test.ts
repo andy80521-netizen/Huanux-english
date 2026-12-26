@@ -135,3 +135,16 @@ describe('後端補充', () => {
     expect(ai.calls).toBe(0);
   });
 });
+
+describe('審查第 2 輪補充（Codex、Gemini）', () => {
+  it('不規則表確認的原形保留：went → go；sheds → shed', () => {
+    expect(matchPattern('go ahead', 'I went ahead')).toBe('full');
+    expect(matchPattern('shed light on sth', 'This sheds light on the problem')).toBe('full');
+  });
+  it("句型端的 's 保留 is／has 兩義；逐字稿端跳過副詞看完成式", () => {
+    expect(matchPattern("it's been ages", 'it has been ages')).toBe('full');
+    expect(matchPattern('have got sth', "she's already got a new job")).toBe('full');
+    expect(matchPattern('It has been ages since [...]', "it's really been ages since we talked")).toBe('full');
+    expect(matchPattern('have arrived', "he's just arrived")).toBe('full');
+  });
+});

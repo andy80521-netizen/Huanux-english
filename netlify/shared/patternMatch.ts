@@ -66,29 +66,33 @@ function lemmas(word: string): Set<string> {
     if (HAVE.has(w)) return new Set(['have']);
     if (DO.has(w)) return new Set(['do']);
     const out = new Set<string>([w]);
-    if (IRREGULAR[w]) out.add(IRREGULAR[w]);
+    if (IRREGULAR[w]) out.add(IRREGULAR[w]);   // 不規則表確認的原形一定保留（went → go）
+    // 猜測的詞幹：太短或剛好是功能字的不算（used→us、noted→not、ones→on、evening→even；審查 🟠）
+    const guesses = new Set<string>();
     if (w.length >= 4) {
-        if (w.endsWith('ies') || w.endsWith('ied')) out.add(w.slice(0, -3) + 'y');
-        if (w.endsWith('es')) out.add(w.slice(0, -2));
-        if (w.endsWith('s') && !w.endsWith('ss')) out.add(w.slice(0, -1));
+        if (w.endsWith('ies') || w.endsWith('ied')) guesses.add(w.slice(0, -3) + 'y');
+        if (w.endsWith('es')) guesses.add(w.slice(0, -2));
+        if (w.endsWith('s') && !w.endsWith('ss')) guesses.add(w.slice(0, -1));
         if (w.endsWith('ed')) {
             const stem = w.slice(0, -2);
-            out.add(stem); out.add(w.slice(0, -1));
-            if (stem.length >= 3 && stem[stem.length - 1] === stem[stem.length - 2] && !isVowel(stem[stem.length - 1])) out.add(stem.slice(0, -1));
+            guesses.add(stem); guesses.add(w.slice(0, -1));
+            if (stem.length >= 3 && stem[stem.length - 1] === stem[stem.length - 2] && !isVowel(stem[stem.length - 1])) guesses.add(stem.slice(0, -1));
         }
         if (w.endsWith('ing') && w.length >= 5) {
             const stem = w.slice(0, -3);
-            out.add(stem); out.add(stem + 'e');
-            if (stem.length >= 3 && stem[stem.length - 1] === stem[stem.length - 2] && !isVowel(stem[stem.length - 1])) out.add(stem.slice(0, -1));
-            if (stem.endsWith('y')) out.add(stem.slice(0, -1) + 'ie');
+            guesses.add(stem); guesses.add(stem + 'e');
+            if (stem.length >= 3 && stem[stem.length - 1] === stem[stem.length - 2] && !isVowel(stem[stem.length - 1])) guesses.add(stem.slice(0, -1));
+            if (stem.endsWith('y')) guesses.add(stem.slice(0, -1) + 'ie');
         }
     }
-    for (const x of [...out]) if (IRREGULAR[x]) out.add(IRREGULAR[x]);
-    // 去尾後的殘字太短或剛好是功能字（used→us、noted→not、ones→on、evening→even）不算（審查 🟠）
-    for (const x of [...out]) if (x !== w && (x.length < 3 || FUNCTION_WORDS.has(x) || STEM_BLOCK.has(x))) out.delete(x);
+    for (const g of guesses) {
+        if (g.length < 3 || FUNCTION_WORDS.has(g) || STEM_BLOCK.has(g)) continue;
+        out.add(g);
+        if (IRREGULAR[g]) out.add(IRREGULAR[g]);
+    }
     return out;
 }
-const STEM_BLOCK = new Set(['even', 'she', 'thin', 'ear', 'bee', 'wed', 'shed', 'tim']);
+const STEM_BLOCK = new Set(['even', 'thin', 'ear', 'bee', 'tim']);
 
 /** 一個位置可能是哪些字（縮寫 's 同時是 is 與 has；'d 是 would 或 had） */
 type Slot = string[];
@@ -108,7 +112,7 @@ function expandWord(raw: string, next?: string): Slot[] {
     if ((m = w.match(/^(.+)'ll$/))) return [[m[1]], ['will']];
     if ((m = w.match(/^(.+)'d$/))) return [[m[1]], ['would', 'had']];
     if ((m = w.match(/^(.+)'m$/))) return [[m[1]], ['am']];
-    if ((m = w.match(/^(.+)'s$/))) return [[m[1]], next !== undefined && isParticiple(next) ? ['is', 'has'] : ['is']];
+    if ((m = w.match(/^(.+)'s$/))) return [[m[1]], next === undefined || isParticiple(next) ? ['is', 'has'] : ['is']];
     return [[w]];
 }
 
@@ -143,7 +147,10 @@ function utteranceSlots(text: string): USlot[] {
     const toks = rawTokens(text);
     for (let i = 0; i < toks.length; i++) {
         for (const part of toks[i].split('/')) {
-            for (const slot of expandWord(part, toks[i + 1])) {
+            // 's 要看後面第一個不是副詞的字（she's already got → has）
+            let k = i + 1;
+            while (k < toks.length && INSERTABLE.has(toks[k])) k++;
+            for (const slot of expandWord(part, k < toks.length ? toks[k] : '')) {
                 const s = new Set<string>();
                 slot.forEach(w => lemmas(w).forEach(l => s.add(l)));
                 slots.push({ lemmas: s, word: slot[0] });
