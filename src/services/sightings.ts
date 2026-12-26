@@ -1,7 +1,6 @@
 import { doc, getDoc, setDoc, updateDoc, deleteDoc, increment } from 'firebase/firestore';
 import { db, auth, appId } from '../firebase';
 import { getSydneyDateString } from '../utils/sydneyTime';
-import { postponeMaintenance } from './maintenance';
 
 export interface MaterialSightings {
   status?: 'processing' | 'done' | 'error';
@@ -47,8 +46,8 @@ export async function recordActiveSighting(materialId: string, sentenceId: strin
       if (!snap.exists()) continue;
       const last = snap.data().lastActiveAt;
       if (typeof last === 'number' && getSydneyDateString(last) === today) continue;
+      // 「親口念過」只記錄：不加活用度、不延後複習（語言模型改版需求 10）
       await updateDoc(ref, { activeCount: increment(1), lastActiveAt: Date.now() });
-      await postponeMaintenance(pid);
     } catch (err) {
       console.warn('[重逢] 記錄親口念過失敗:', err);
     }

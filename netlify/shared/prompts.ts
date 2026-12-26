@@ -507,10 +507,10 @@ ${sentenceList}
 export function buildReviewRetellPrompt(
     segmentText: string,
     transcript: string,
-    targetPatterns: { id: string; text: string; meaningZh: string }[]
+    targetPatterns: { id: string; text: string; meaningZh: string; usageContext?: string }[]
 ): string {
     const patternList = targetPatterns.length > 0
-        ? targetPatterns.map(p => `[${p.id}] ${p.text}（${p.meaningZh}）`).join('\n')
+        ? targetPatterns.map(p => `[${p.id}] ${p.text}（${p.meaningZh}${p.usageContext ? `；使用時機：${p.usageContext}` : ''}）`).join('\n')
         : '無';
 
     return `你是英文口說教練。學習者剛聽完一段英文教材，接著用自己的話、以英文口說複述內容。下面是原文、學習者複述的語音辨識結果，以及系統建議學習者使用的句型。
@@ -528,19 +528,28 @@ ${patternList}
 請評估：
 1. coverage：covered 列出學習者有講到的重點（中文，每點一句）；missed 列出原文中重要但沒講到的重點（最多 4 點）
 2. corrections：挑出 2～5 個最值得改進的地方。original 是學習者的原話片段，better 是更自然道地的說法，note 用中文簡短說明原因；學習者講得很好時可以少於 2 個
-3. patternUsage：每個建議句型各一筆。status 為 correct（自然且正確地用到）、incorrect（有嘗試但用錯）或 unused（沒有用到）；note 用中文簡短說明
+3. patternUsage：每個建議句型各一筆（判定規則與情境接話相同；語言模型改版 F）：
+   - status：correct（自然且正確地用到）、incorrect（用錯）或 unused（沒有用到）
+   - evidence：correct 或 incorrect 時，照抄上面「學習者的複述」裡用到這個句型的片段（一字不改，就算有辨識錯誤也照抄；不要從教材原文抄）
+   - incorrect 只限兩種情況，而且一定要填 wrongType：structure（句型本身的結構錯，例如漏了固定字、順序錯）、meaning 或 timing（依句型的意思與使用時機，用錯意思或場合）
+   - **不算用錯**：句型以外的文法錯、可能是語音辨識聽錯的字（a／the、can／can't、of／have）、語氣不太符合場合
+   - corrected：incorrect 時給修正後的句子
+   - note 用中文簡短說明
 4. modelAnswer：用英文寫一段示範複述，80 個字以內，口語自然，盡量自然地用上建議句型
 5. comment：中文整體評語 2～3 句，先肯定做得好的地方，再指出最重要的改進方向
 6. contentScore：內容涵蓋分數 0～100；languageScore：語言自然度與正確性分數 0～100
+7. recognitionSuspect：複述看起來像語音辨識錯誤（字詞不通、斷裂）時填 true；noContent：沒有實質內容時填 true
 
 請只回傳 JSON 物件，不要有其他文字。格式：
 {
   "coverage": { "covered": ["..."], "missed": ["..."] },
   "corrections": [ { "original": "...", "better": "...", "note": "..." } ],
-  "patternUsage": [ { "id": "句型 id", "status": "unused", "note": "..." } ],
+  "patternUsage": [ { "id": "句型 id", "status": "unused", "evidence": "", "wrongType": "", "corrected": "", "note": "..." } ],
   "modelAnswer": "...",
   "comment": "...",
   "contentScore": 0,
-  "languageScore": 0
+  "languageScore": 0,
+  "recognitionSuspect": false,
+  "noContent": false
 }`;
 }

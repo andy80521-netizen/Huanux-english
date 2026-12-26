@@ -4,7 +4,7 @@ import { Material } from '../types';
 import { ChevronLeft, Mic, Square, Loader2, Play, RotateCcw, Headphones, ChevronDown, AlertCircle } from 'lucide-react';
 import { transcribeRecordingDetailed, RetellFeedback } from '../services/gemini';
 import { transcriberLabel } from '../utils/transcriber';
-import { RetellSegment, RetellTargetPattern, RetellRecord, reviewRetell, saveRetell, listRetells } from '../services/retell';
+import { RetellSegment, RetellTargetPattern, RetellRecord, reviewRetell, saveRetell, listRetells, retryRetellSchedule, type RetellSchedulePending } from '../services/retell';
 import { getSpeechUrl } from '../services/speech';
 import { useMicSession, waitForMicLive, micSampler, logMicLive, MicReleasedError, KEEP_MIC_OPEN } from '../utils/micSession';
 import { getSupportedMimeType } from '../utils/mediaRecorder';
@@ -38,6 +38,9 @@ export default function RetellView({ material, segment, segmentIndex, targetPatt
   // 這次由哪個模型轉錄（只顯示當次，不存進歷史紀錄）
   const [transcriber, setTranscriber] = useState('');
   const [feedback, setFeedback] = useState<RetellFeedback | null>(null);
+  // 複習排程寫入失敗：顯示提示並可用相同 turnId 重試（語言模型改版 ④a）
+  const [schedulePending, setSchedulePending] = useState<RetellSchedulePending | null>(null);
+  const [scheduleRetrying, setScheduleRetrying] = useState(false);
   const [segmentPlaying, setSegmentPlaying] = useState(false);
   const [modelLoading, setModelLoading] = useState(false);
   const [history, setHistory] = useState<RetellRecord[]>([]);
@@ -133,7 +136,7 @@ export default function RetellView({ material, segment, segmentIndex, targetPatt
       }
       setProcessingText('分析你的複述中…');
       const result = await reviewRetell(segmentText, text, targetPatterns);
-      await saveRetell({
+      const pendingSchedule = await saveRetell({
         materialId: material.id,
         segmentIndex,
         segmentTitle: segment.title,
@@ -143,6 +146,7 @@ export default function RetellView({ material, segment, segmentIndex, targetPatt
         createdAt: Date.now()
       });
       setFeedback(result);
+      setSchedulePending(pendingSchedule);
       setPhase('done');
       loadHistory();
     } catch (err: any) {
@@ -175,6 +179,7 @@ export default function RetellView({ material, segment, segmentIndex, targetPatt
     setSegmentPlaying(false);
     setErrorMsg(null);
     setFeedback(null);
+    setSchedulePending(null);
     setTranscript('');
     transcriptRef.current = '';
     blobRef.current = null;
@@ -410,6 +415,17 @@ export default function RetellView({ material, segment, segmentIndex, targetPatt
                   </p>
                   <p lang="en" className="text-[15px] leading-relaxed text-ink">{transcript}</p>
                 </section>
+              )}
+              {schedulePending && (
+                <div className="mb-4 flex flex-col gap-2 border-l border-warn py-1 pl-3">
+                  <p className="text-sm text-warn">這次的句型練習進度沒有存到（可能是網路不穩）</p>
+                  <Button size="sm" variant="secondary" disabled={scheduleRetrying} onClick={async () => {
+                    setScheduleRetrying(true);
+                    try { await retryRetellSchedule(schedulePending); setSchedulePending(null); }
+                    catch { /* 保留提示，可再按一次 */ }
+                    finally { setScheduleRetrying(false); }
+                  }}>{scheduleRetrying ? '儲存中…' : '重新儲存進度'}</Button>
+                </div>
               )}
               <RetellFeedbackPanel feedback={feedback} targetPatterns={targetPatterns} onPlayModel={playModelAnswer} modelLoading={modelLoading} animateScores />
               <div className="grid grid-cols-2 gap-3 sm:max-w-md">
