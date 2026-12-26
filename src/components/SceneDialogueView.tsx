@@ -13,6 +13,7 @@ import { transcribeRecordingDetailed } from '../services/gemini';
 import { recordPatternResults } from '../services/patternReviewWrites';
 import { requestSceneOpener, requestSceneTurn, loadScenes, markSceneUsed, saveSceneSession, saveSceneUsage } from '../services/sceneDialogue';
 import { REVAMP_START } from '../constants';
+import { effectiveTier, type EarnedTier } from '../utils/patternStage';
 import { SILENT_AUDIO } from '../utils';
 
 // 情境接話（語言模型改版 docs/plans/lm-revamp.md D；第 ③b 批）
@@ -52,6 +53,8 @@ export default function SceneDialogueView({ tabs }: { tabs?: React.ReactNode }) 
     useEffect(() => () => mic.release(), [mic]);
     const recorder = useMemo(() => createSceneRecorder(mic), [mic]);
     const [starting, setStarting] = useState(false);
+    // 開局時每個句型的勳章：結算時比較，列出這局新拿到的勳章（語言模型改版 ④）
+    const tiersAtStartRef = useRef<Record<string, EarnedTier | null>>({});
     const gameRef = useRef<SceneGame | null>(null);
 
     // 句型（正在練習的句型、到期清單都從這裡算）
@@ -159,6 +162,7 @@ export default function SceneDialogueView({ tabs }: { tabs?: React.ReactNode }) 
             img.onload = img.onerror = () => res();
             img.src = p.scene.imageUrl!;
         })));
+        tiersAtStartRef.current = Object.fromEntries(patternsRef.current.map(p => [p.id, effectiveTier(p)]));
         try {
             await Promise.race([Promise.all([preload, unlocked]), new Promise(r => setTimeout(r, 3000))]);
             await game.start(auto);
@@ -173,7 +177,7 @@ export default function SceneDialogueView({ tabs }: { tabs?: React.ReactNode }) 
     const imageCount = pickGameScenes(scenes).filter(p => !p.textOnly).length;
 
     return (
-        <div className="flex h-full flex-col px-5 pt-4 sm:px-8 lg:px-14 lg:pt-9">
+        <div className="flex h-full flex-col overflow-y-auto px-5 pt-4 sm:px-8 lg:px-14 lg:pt-9">
             {tabs && <div className="mb-4">{tabs}</div>}
             <audio ref={audioRef} playsInline preload="auto" className="hidden" />
 
@@ -266,7 +270,11 @@ export default function SceneDialogueView({ tabs }: { tabs?: React.ReactNode }) 
             )}
 
             {view && phase === 'summary' && (
-                <Summary view={view} starting={starting} onSave={(t, pid, text) => { void game.saveUsage(t, pid, text); }} onRetry={(t) => { void game.retrySave(t); }} onAgain={handleStart} />
+                <Summary view={view} starting={starting} newBadges={patterns.filter(p => {
+                    const before = tiersAtStartRef.current[p.id];
+                    const now = effectiveTier(p);
+                    return p.id in tiersAtStartRef.current && now && now !== before;
+                }).map(p => ({ id: p.id, text: p.text, tier: effectiveTier(p)! }))} onSave={(t, pid, text) => { void game.saveUsage(t, pid, text); }} onRetry={(t) => { void game.retrySave(t); }} onAgain={handleStart} />
             )}
         </div>
     );
@@ -294,13 +302,21 @@ function TurnFeedback({ turn }: { turn: TurnLog }) {
     );
 }
 
-function Summary({ view, starting, onSave, onRetry, onAgain }: { view: GameView; starting: boolean; onSave: (turnId: string, patternId: string, text: string) => void; onRetry: (turnId: string) => void; onAgain: () => void }) {
+const TIER_ZH: Record<EarnedTier, string> = { usable: '可用', proficient: '熟練', mastered: '精通' };
+
+function Summary({ view, starting, newBadges, onSave, onRetry, onAgain }: { view: GameView; starting: boolean; newBadges: { id: string; text: string; tier: EarnedTier }[]; onSave: (turnId: string, patternId: string, text: string) => void; onRetry: (turnId: string) => void; onAgain: () => void }) {
     const ok = view.turns.flatMap(t => t.used.filter(u => u.verdict !== 'wrong')).length;
     return (
         <div className="flex flex-col gap-4 pb-10">
             <h2 className="text-[26px] font-bold tracking-wide text-ink">這一局結束了</h2>
             <p className="text-sm text-muted">共 {view.turns.length} 句，用對 {ok} 次句型</p>
             {view.notice && <p className="text-sm text-danger">{view.notice}</p>}
+            {newBadges.length > 0 && (
+                <div className="flex flex-col gap-1.5 rounded-2xl border border-gold/35 bg-gold/12 p-4">
+                    <p className="text-sm font-bold text-gold">這局拿到新勳章</p>
+                    {newBadges.map(b => <p key={b.id} className="text-[13px] text-ink"><span lang="en" className="font-reading">{b.text}</span>：{TIER_ZH[b.tier]}</p>)}
+                </div>
+            )}
             {view.turns.map(t => (
                 <div key={t.turnId} className="flex flex-col gap-1.5 rounded-2xl border border-line bg-surface p-4">
                     <p className="text-[13px] text-muted">對方：{t.partnerEn}</p>

@@ -2,18 +2,17 @@ import React, { useState, useEffect, useRef } from 'react';
 import { LanguagePattern } from '../types';
 import { auth, db, appId } from '../firebase';
 import { doc, onSnapshot, DocumentSnapshot } from 'firebase/firestore';
-import { ChevronLeft, Loader2, PenTool, RefreshCw, Trash2, ShieldCheck, AlertCircle } from 'lucide-react';
+import { ChevronLeft, Loader2, PenTool, RefreshCw, Trash2, CalendarClock, AlertCircle } from 'lucide-react';
 import Button from './ui/Button';
 import IconButton from './ui/IconButton';
-import { MasteryMap } from './ui/MasterySegments';
-import { patternMasteryMap } from '../utils/groupMastery';
 import LanguageModelPracticeView from './LanguageModelPracticeView';
-import GroupSelectionView from './GroupSelectionView';
-import GroupDetailView from './GroupDetailView';
 import { regenerateAndSaveSeedExamples } from '../services/seedExamples';
 import ConfirmDialog from './ConfirmDialog';
 import PatternSightingsSection from './PatternSightingsSection';
-import { getPatternStage, getMasteredCount } from '../utils/patternStage';
+import { getPatternStage, getUsageCount } from '../utils/patternStage';
+import { effectiveReview, isReviewOverdue, REVIEW_INTERVALS } from '../utils/patternReview';
+import { isSydneyDateReached } from '../utils/sydneyTime';
+import { REVAMP_START } from '../constants';
 import { deletePattern } from '../services/patternDelete';
 import { getSydneyDateString } from '../utils/sydneyTime';
 import { canComposeSentences, findCollocationUsages, CollocationUsage } from '../utils/collocationUse';
@@ -25,8 +24,7 @@ const toPattern = (snapshot: DocumentSnapshot): LanguagePattern =>
 
 export default function LanguageModelDetailView({ patternId, onBack }: { patternId: string, onBack: () => void }) {
     const [pattern, setPattern] = useState<LanguagePattern | null>(null);
-    const [showGroupSelection, setShowGroupSelection] = useState(false);
-    const [selectedGroupIndex, setSelectedGroupIndex] = useState<number | null>(null);
+    const [composing, setComposing] = useState(false);
     const [regenerating, setRegenerating] = useState(false);
     // 集體萃取存入的新句型：示範例句在背景產生（docs/plans/batch-extract.md 第 7 節）
     const seedQueue = useSeedQueue();
@@ -36,7 +34,6 @@ export default function LanguageModelDetailView({ patternId, onBack }: { pattern
     const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
     const [deleting, setDeleting] = useState(false);
     const [deleteError, setDeleteError] = useState<string | null>(null);
-    const [viewingGroupIndex, setViewingGroupIndex] = useState<number | null>(null);
     // 讀取狀態：沒有 pattern 時決定顯示載入中、找不到、讀取失敗或未登入
     const [loadStatus, setLoadStatus] = useState<'loading' | 'notFound' | 'error' | 'signedOut'>('loading');
     const [retryKey, setRetryKey] = useState(0);
@@ -115,28 +112,8 @@ export default function LanguageModelDetailView({ patternId, onBack }: { pattern
         );
     }
 
-    if (selectedGroupIndex !== null && pattern) {
-        return <LanguageModelPracticeView pattern={pattern} groupIndex={selectedGroupIndex} onBack={() => setSelectedGroupIndex(null)} />;
-    }
-
-    if (viewingGroupIndex !== null && pattern) {
-        return <GroupDetailView
-            pattern={pattern}
-            groupIndex={viewingGroupIndex}
-            onBack={() => setViewingGroupIndex(null)}
-            onEnterGroup={() => {
-                setSelectedGroupIndex(viewingGroupIndex);
-                setViewingGroupIndex(null);
-                setShowGroupSelection(false);
-            }}
-        />;
-    }
-
-    if (showGroupSelection && pattern) {
-        return <GroupSelectionView pattern={pattern} onBack={() => setShowGroupSelection(false)} onSelectGroup={(idx) => {
-            setSelectedGroupIndex(idx);
-            setShowGroupSelection(false);
-        }} onViewGroup={(idx) => setViewingGroupIndex(idx)} />;
+    if (composing && pattern) {
+        return <LanguageModelPracticeView pattern={pattern} onBack={() => setComposing(false)} />;
     }
 
     const categoryLabels: Record<string, string> = {
@@ -193,8 +170,10 @@ export default function LanguageModelDetailView({ patternId, onBack }: { pattern
     };
 
     const stage = getPatternStage(pattern);
-    const masteredTotal = getMasteredCount(pattern);
-    const map = patternMasteryMap(pattern.exampleSentences);
+    const usage = getUsageCount(pattern);
+    const review = effectiveReview(pattern, REVAMP_START);
+    const reviewLevel = Math.min(REVIEW_INTERVALS.length - 1, Math.max(0, Number(review?.level) || 0));
+    const now = Date.now();
     const milestones = [
         { at: 10, label: '可用 10', key: 'usable' },
         { at: 40, label: '熟練 40', key: 'proficient' },
@@ -246,16 +225,19 @@ export default function LanguageModelDetailView({ patternId, onBack }: { pattern
             </header>
 
             <div className="grid grid-cols-1 gap-10 px-6 pt-5 sm:px-10 lg:grid-cols-[minmax(0,1fr)_380px] lg:gap-14 lg:px-14 lg:pt-7">
-                {/* 左欄：句型、熟練度地圖、開始造句、說明 */}
+                {/* 左欄：句型、活用度、造句與句庫、說明 */}
                 <div className="@container flex min-w-0 flex-col gap-7">
                     {deleteError && errorBox(deleteError)}
                     <section className="flex flex-col gap-2.5">
                         <h1 lang="en" className="font-reading text-[40px] leading-[1.12] tracking-[-0.01em] text-ink break-words lg:text-[56px] lg:leading-[1.05]">{pattern.text}</h1>
                         {pattern.meaningZh && <p className="text-base leading-relaxed text-ink lg:text-lg">{pattern.meaningZh}</p>}
-                        {pattern.maintenance && (
-                            <p className="flex items-center gap-1.5 text-[13px] text-gold">
-                                <ShieldCheck size={14} aria-hidden="true" />
-                                維持複習：{pattern.maintenance.level > 0 ? `已連續通過 ${pattern.maintenance.level} 次` : pattern.maintenance.lastReviewedAt ? '上次沒有通過' : '尚未開始'}・下次 {getSydneyDateString(pattern.maintenance.dueAt)}
+                        {review && (
+                            <p className="flex items-center gap-1.5 text-[13px] text-muted">
+                                <CalendarClock size={14} aria-hidden="true" />
+                                {isSydneyDateReached(review.dueAt, now)
+                                    ? (isReviewOverdue(review, now) ? <span className="text-danger">已過期，到情境接話用一次就算複習</span> : <span className="text-accent">今天到期</span>)
+                                    : `下次複習 ${getSydneyDateString(review.dueAt)}`}
+                                ・目前間隔 {REVIEW_INTERVALS[reviewLevel]} 天
                             </p>
                         )}
                     </section>
@@ -263,19 +245,16 @@ export default function LanguageModelDetailView({ patternId, onBack }: { pattern
                     <div className="grid grid-cols-1 items-start gap-7 @[40rem]:grid-cols-[300px_minmax(0,1fr)]">
                         <section className="flex w-full max-w-[400px] flex-col gap-3 rounded-[18px] border border-line bg-surface p-[18px]">
                             <div className="flex items-baseline justify-between gap-3">
-                                <h2 className="text-[13px] font-medium text-ink">熟練度地圖</h2>
+                                <h2 className="text-[13px] font-medium text-ink">活用度</h2>
                                 <span className="text-[13px] text-muted">
-                                    <span className="font-reading text-xl text-ink tabular-nums">{masteredTotal}</span> / 100 句精熟
+                                    <span className="font-reading text-xl text-ink tabular-nums">{usage}</span>（造句＋實戰用對）
                                 </span>
-                            </div>
-                            <div role="img" aria-label={`熟練度地圖：已精熟 ${masteredTotal} / 100 句`}>
-                                <MasteryMap map={map} />
                             </div>
                             <div className="mt-1.5 flex flex-col gap-1.5" aria-hidden="true">
                                 <div className="relative h-1 rounded-full bg-line">
-                                    <div className="absolute inset-y-0 left-0 rounded-full bg-accent" style={{ width: `${Math.min(100, masteredTotal)}%` }} />
+                                    <div className="absolute inset-y-0 left-0 rounded-full bg-accent" style={{ width: `${Math.min(100, usage)}%` }} />
                                     {milestones.slice(0, 2).map(m => (
-                                        <span key={m.at} className={`absolute -top-[3px] h-2.5 w-0.5 ${masteredTotal >= m.at ? 'bg-ink' : 'bg-muted/60'}`} style={{ left: `${m.at}%` }} />
+                                        <span key={m.at} className={`absolute -top-[3px] h-2.5 w-0.5 ${usage >= m.at ? 'bg-ink' : 'bg-muted/60'}`} style={{ left: `${m.at}%` }} />
                                     ))}
                                 </div>
                                 <div className="relative h-4 text-[11px] text-muted">
@@ -294,14 +273,14 @@ export default function LanguageModelDetailView({ patternId, onBack }: { pattern
 
                         <div className="flex flex-col gap-6">
                             {canComposeSentences(pattern.category) ? (
-                                <Button size="lg" fullWidth onClick={() => setShowGroupSelection(true)} icon={<PenTool size={18} aria-hidden="true" />}>
-                                    開始造句練習
+                                <Button size="lg" fullWidth onClick={() => setComposing(true)} icon={<PenTool size={18} aria-hidden="true" />}>
+                                    造句與句庫
                                 </Button>
                             ) : (
                                 <section className="flex flex-col gap-3 rounded-[18px] border border-line bg-surface p-[18px]">
                                     <p className="text-sm leading-relaxed text-ink">語組不單獨造句。造結構句型、片語或諺語的句子時，可以選用這個語組。</p>
                                     {(pattern.exampleSentences || []).some(s => s.checked) && (
-                                        <Button variant="secondary" fullWidth onClick={() => setShowGroupSelection(true)} icon={<PenTool size={16} aria-hidden="true" />}>
+                                        <Button variant="secondary" fullWidth onClick={() => setComposing(true)} icon={<PenTool size={16} aria-hidden="true" />}>
                                             查看以前造的句子
                                         </Button>
                                     )}

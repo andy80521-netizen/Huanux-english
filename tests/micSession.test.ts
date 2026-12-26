@@ -174,7 +174,7 @@ describe('createMicSession（驗收 3）', () => {
 });
 
 describe('三個畫面接線（驗收 4、5）', () => {
-  const views = ['src/components/ShadowingPracticeView.tsx', 'src/components/PatternPracticeSessionView.tsx', 'src/components/RetellView.tsx'];
+  const views = ['src/components/ShadowingPracticeView.tsx', 'src/components/RetellView.tsx'];   // 念出來練習已隨語言模型改版 ④ 移除
   for (const f of views) {
     it(`${f}：用共用麥克風、進頁面暖機、點擊當下 resume、等收音`, () => {
       const src = read(f);
@@ -187,17 +187,10 @@ describe('三個畫面接線（驗收 4、5）', () => {
   it('影子跟讀：原音要等收音確認後才播', () => {
     expect(read('src/components/ShadowingPracticeView.tsx')).toMatch(/playAfterRecordingStarts\([^)]*\{[\s\S]*?waitLive:/);
   });
+  // 念出來練習的「準備中…」已隨語言模型改版 ④ 移除；影子跟讀與複述保留
   it('準備中的文案', () => {
     expect(read('src/components/ShadowingPracticeView.tsx')).toContain('準備麥克風…');
-    expect(read('src/components/PatternPracticeSessionView.tsx')).toContain('準備中…');
     expect(read('src/components/RetellView.tsx')).toContain('準備中…');
-  });
-  it('語言模型練習：計時在收音確認之後才開始', () => {
-    const src = read('src/components/PatternPracticeSessionView.tsx');
-    const wait = src.indexOf('waitForMicLive(');
-    const timerStart = src.indexOf('recordingStartTimeRef.current = Date.now()');
-    expect(wait).toBeGreaterThan(-1);
-    expect(timerStart).toBeGreaterThan(wait);
   });
 });
 

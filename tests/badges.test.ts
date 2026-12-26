@@ -32,9 +32,6 @@ describe('badgeSummary', () => {
     const r = badgeSummary([pat('a', 9), pat('b', 10), pat('c', 39), pat('d', 40), pat('e', 99), pat('f', 100), pat('g', 101)]);
     expect(r).toEqual({ usable: 6, proficient: 4, mastered: 2 });
   });
-  it('只算已通過檢查且滿 1000 的句子', () => {
-    expect(badgeSummary([pat('a', 9, { unmastered: 5, unchecked: 5 })])).toEqual({ usable: 0, proficient: 0, mastered: 0 });
-  });
 });
 
 describe('nextBadge', () => {
@@ -69,16 +66,6 @@ describe('badgeRows', () => {
   it('精熟句數多的在前，同分依句型文字排序', () => {
     const rows = badgeRows([pat('b', 12), pat('a', 12), pat('c', 100), pat('d', 0), pat('e', 48)]);
     expect(rows.map((r) => r.pattern.text)).toEqual(['c', 'e', 'a', 'b', 'd']);
-  });
-  it('每列的階段、下一個門檻與差幾句', () => {
-    const rows = badgeRows([pat('a', 0), pat('b', 10), pat('c', 39), pat('d', 40), pat('e', 100), pat('f', 130)]);
-    const by = Object.fromEntries(rows.map((r) => [r.pattern.text, r]));
-    expect(by.a).toMatchObject({ mastered: 0, tier: null, next: { tier: '可用', target: 10 }, remaining: 10 });
-    expect(by.b).toMatchObject({ mastered: 10, tier: '可用', next: { tier: '熟練', target: 40 }, remaining: 30 });
-    expect(by.c).toMatchObject({ mastered: 39, tier: '可用', next: { tier: '熟練', target: 40 }, remaining: 1 });
-    expect(by.d).toMatchObject({ mastered: 40, tier: '熟練', next: { tier: '精通', target: 100 }, remaining: 60 });
-    expect(by.e).toMatchObject({ mastered: 100, tier: '精通', next: null, remaining: 0 });
-    expect(by.f).toMatchObject({ mastered: 130, tier: '精通', next: null, remaining: 0 });
   });
   it('不改動傳入的陣列順序', () => {
     const input = [pat('b', 1), pat('a', 2)];

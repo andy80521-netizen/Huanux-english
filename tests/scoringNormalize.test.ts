@@ -1,6 +1,5 @@
 import { describe, it, expect } from 'vitest';
 import { compareWords, canAccumulatePattern } from '../src/utils/scoring';
-import { computeMaintenanceOutcome, FAILED_MASTERY } from '../src/utils/maintenanceLogic';
 import { addSydneyCalendarDays } from '../src/utils/sydneyTime';
 import type { LanguagePattern } from '../src/types';
 
@@ -135,51 +134,4 @@ describe('句型練習：一字不差才累加（驗收 7）', () => {
     expect(canAccumulatePattern({ errors: 1 })).toBe(false);
   });
 });
-
-describe('維持複習判斷（驗收 6）', () => {
-  const now = Date.UTC(2026, 9, 27, 0, 0, 0);
-  const DAY = 24 * 60 * 60 * 1000;
-  const pattern = (dueAt: number | null): LanguagePattern => ({
-    id: 'p1',
-    ...(dueAt === null ? {} : { maintenance: { level: 1, dueAt } }),
-    exampleSentences: [
-      { id: 's1', text: 'a', mastery: 1000, checked: true },
-      { id: 's2', text: 'b', mastery: 1000, checked: true },
-      { id: 's3', text: 'c', mastery: 1000, checked: true, nextAvailableAt: now + DAY },
-      { id: 's4', text: 'd', mastery: 1000, checked: true },
-    ],
-  } as unknown as LanguagePattern);
-
-  it('3 句中 2 句全對 → 通過、level +1；沒全對的句子降為 750 並移除等待時間', () => {
-    const r = computeMaintenanceOutcome(pattern(now - DAY), { s1: true, s2: true, s3: false }, now)!;
-    expect(r.passed).toBe(true);
-    expect(r.passCount).toBe(2);
-    expect(r.failedCount).toBe(1);
-    expect(r.level).toBe(2);
-    expect(r.dueAt).toBe(addSydneyCalendarDays(now, 180));
-    const byId = Object.fromEntries(r.exampleSentences.map(s => [s.id, s]));
-    expect(byId.s1.mastery).toBe(1000);
-    expect(byId.s2.mastery).toBe(1000);
-    expect(byId.s3.mastery).toBe(FAILED_MASTERY);
-    expect(FAILED_MASTERY).toBe(750);
-    expect('nextAvailableAt' in byId.s3).toBe(false);
-    expect(byId.s4.mastery).toBe(1000);
-    expect(r.maintenance).toEqual({ level: 2, dueAt: r.dueAt, lastReviewedAt: now });
-  });
-
-  it('只有 1 句全對 → 不通過、level 歸 0、30 天後再考', () => {
-    const r = computeMaintenanceOutcome(pattern(now - DAY), { s1: true, s2: false, s3: false }, now)!;
-    expect(r.passed).toBe(false);
-    expect(r.level).toBe(0);
-    expect(r.dueAt).toBe(addSydneyCalendarDays(now, 30));
-    const byId = Object.fromEntries(r.exampleSentences.map(s => [s.id, s]));
-    expect(byId.s1.mastery).toBe(1000);
-    expect(byId.s2.mastery).toBe(750);
-    expect(byId.s3.mastery).toBe(750);
-  });
-
-  it('還沒到期或沒有維持排程 → null（不重複套用）', () => {
-    expect(computeMaintenanceOutcome(pattern(now + 3 * DAY), { s1: true, s2: true, s3: true }, now)).toBeNull();
-    expect(computeMaintenanceOutcome(pattern(null), { s1: true, s2: true, s3: true }, now)).toBeNull();
-  });
-});
+// 維持複習判斷已隨語言模型改版第 ④ 批移除（擁有者 2026-12-26 同意；docs/plans/lm-revamp.md 盤點 S-7）

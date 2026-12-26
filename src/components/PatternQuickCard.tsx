@@ -2,11 +2,10 @@ import React, { useEffect, useRef, useState } from 'react';
 import { doc, getDoc } from 'firebase/firestore';
 import { db, auth, appId } from '../firebase';
 import { LanguagePattern } from '../types';
-import { getPatternStage, getMasteredCount } from '../utils/patternStage';
+import { getPatternStage, getUsageCount } from '../utils/patternStage';
 import { Loader2, X } from 'lucide-react';
 import IconButton from './ui/IconButton';
-import { GroupSegments } from './ui/MasterySegments';
-import { groupMasteredCounts } from '../utils/groupMastery';
+import { UsageBar } from './ui/UsageBar';
 
 const categoryLabels: Record<string, string> = {
   structural: '結構句型',
@@ -45,7 +44,7 @@ export default function PatternQuickCard({ patternId, onClose }: { patternId: st
   }, []);
 
   const createdCount = (pattern?.exampleSentences || []).filter(s => s.checked).length;
-  const masteredCount = pattern ? getMasteredCount(pattern) : 0;
+  const usage = pattern ? getUsageCount(pattern) : 0;
   const stage = pattern ? getPatternStage(pattern) : null;
 
   return (
@@ -87,8 +86,8 @@ export default function PatternQuickCard({ patternId, onClose }: { patternId: st
               <p className="text-[13px] leading-relaxed text-muted">{pattern.usageContext}</p>
             )}
             <div className="flex flex-col gap-1.5">
-              <GroupSegments counts={groupMasteredCounts(pattern.exampleSentences)} />
-              <span className="text-xs text-muted tabular-nums">已造句 {createdCount}/100・已精熟 {masteredCount}/100</span>
+              <UsageBar usage={usage} />
+              <span className="text-xs text-muted tabular-nums">活用度 {usage}・句庫 {createdCount} 句</span>
             </div>
             <p className="text-xs text-muted">到「語言模型」分頁可以查看與練習這個句型</p>
           </div>

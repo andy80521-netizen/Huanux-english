@@ -1,15 +1,11 @@
-import { checkAndUpdateUnlockedGroups } from '../utils/groupUnlock';
 import React, { useState, useEffect, useRef } from 'react';
 import { LanguagePattern, PatternExampleSentence } from '../types';
 import { auth, db, appId } from '../firebase';
-import { doc, updateDoc } from 'firebase/firestore';
-import { ChevronLeft, Loader2, Send, CheckCircle2, XCircle, Sparkles, Check, Edit3, Play, Plus, RefreshCw, Search, X } from 'lucide-react';
-import PatternPracticeSessionView from './PatternPracticeSessionView';
+import { collection, getDocs } from 'firebase/firestore';
+import { ChevronLeft, Loader2, Send, XCircle, Check, Edit3, Plus, RefreshCw, Search, X } from 'lucide-react';
 import { checkSentenceQuality, checkSentenceWithCollocation } from '../services/gemini';
 import { updatePatternSentences } from '../services/sentenceWrites';
-import { generateAndSavePracticeCue } from '../services/practicePrompts';
 import { regenerateAndSaveSeedExamples } from '../services/seedExamples';
-import { requestPracticeImages } from '../services/practiceImage';
 import { loadCollocationLibrary } from '../services/collocations';
 import { canSaveSentence, canComposeSentences, collocationIdOf, filterCollocations, sentenceCollocationFields } from '../utils/collocationUse';
 import ConfirmDialog from './ConfirmDialog';
@@ -17,12 +13,16 @@ import Button from './ui/Button';
 import IconButton from './ui/IconButton';
 import { AlertCircle } from 'lucide-react';
 import { useSeedQueue } from '../services/extractBatch';
+import { newSentenceFields } from '../utils/sentenceIds';
+import { getUsageCount } from '../utils/patternStage';
 
 interface Props {
     pattern: LanguagePattern;
-    groupIndex: number;
     onBack: () => void;
 }
+
+/** 句庫：造句（exampleSentences）＋情境接話存進來的句子（usages） */
+type UsageItem = { id: string; text: string; createdAt: number };
 
 type CheckResult = {
     natural: boolean;
@@ -39,10 +39,8 @@ type CheckResult = {
 
 type SelectedCollocation = { id: string; text: string };
 
-// 解鎖新組時金點散開的位移（px）
-const UNLOCK_SPARKS: Array<[number, number]> = [[-48, -30], [46, -34], [-30, 40], [40, 36], [0, -52], [58, 4], [-58, 6]];
 
-export default function LanguageModelPracticeView({ pattern, groupIndex, onBack }: Props) {
+export default function LanguageModelPracticeView({ pattern, onBack }: Props) {
     const [inputText, setInputText] = useState('');
     // 集體萃取存入的新句型：示範例句在背景產生（docs/plans/batch-extract.md 第 7 節）
     const seedQueue = useSeedQueue();
@@ -52,8 +50,6 @@ export default function LanguageModelPracticeView({ pattern, groupIndex, onBack 
     const [checkResult, setCheckResult] = useState<CheckResult | null>(null);
         const [attemptCountForCurrent, setAttemptCountForCurrent] = useState(0);
 
-    const [isPracticing, setIsPracticing] = useState(false);
-    const [practiceTargetIndex, setPracticeTargetIndex] = useState(-1);
     const [addingSeed, setAddingSeed] = useState(false);
     const composeAreaRef = useRef<HTMLDivElement>(null);
     const [regeneratingSeeds, setRegeneratingSeeds] = useState(false);
@@ -70,120 +66,33 @@ export default function LanguageModelPracticeView({ pattern, groupIndex, onBack 
     const [libraryError, setLibraryError] = useState<string | null>(null);
     const selectedId = collocationIdOf(selectedCollocation);
 
-    // Filter sentences for group 0
-    const groupSentences = (pattern.exampleSentences || []).filter(s => s.groupIndex === groupIndex);
-    
-    // Find the first index (0 to 9) that is NOT checked: true
-    let currentIndex = 0;
-    for (let i = 0; i < 10; i++) {
-        const existing = groupSentences.find(s => s.id === `p_${groupIndex}_${i}`);
-        if (!existing || !existing.checked) {
-            currentIndex = i;
-            break;
-        }
-        if (i === 9) {
-            // all 10 are checked
-            currentIndex = 10;
-        }
-    }
-
-    const isFinished = currentIndex >= 10;
-    const [justUnlocked, setJustUnlocked] = useState<number | null>(null);
-
+    // 語言模型改版 ④：取消分組，句庫＝所有已通過檢查的句子；每存一句就清空、從頭再造下一句
+    const savedSentences = (pattern.exampleSentences || []).filter(s => s.checked);
+    const usageCount = getUsageCount(pattern);
+    const [usages, setUsages] = useState<UsageItem[] | null>(null);
     useEffect(() => {
-        if (isFinished) {
-            const newUnlocked = checkAndUpdateUnlockedGroups(pattern);
-            const currentUnlocked = pattern.unlockedGroups || 0;
-            if (newUnlocked > currentUnlocked) {
-                setJustUnlocked(newUnlocked);
-                const uid = auth.currentUser?.uid;
-                if (uid) {
-                    updateDoc(doc(db, `artifacts/${appId}/users/${uid}/languagePatterns`, pattern.id), {
-                        unlockedGroups: newUnlocked
-                    }).catch(console.error);
-                }
-            }
-        }
-    }, [isFinished, pattern]);
-    const currentSentenceObj = groupSentences.find(s => s.id === `p_${groupIndex}_${currentIndex}`);
-
-    // Pre-fill input text if user previously failed and we are retrying
-    // Also reset states when currentIndex changes
-    useEffect(() => {
+        const uid = auth.currentUser?.uid;
+        if (!uid) return;
+        getDocs(collection(db, `artifacts/${appId}/users/${uid}/languagePatterns/${pattern.id}/usages`))
+            .then(snap => setUsages(snap.docs.map(d => ({ id: d.id, text: String(d.data().text || ''), createdAt: Number(d.data().createdAt) || 0 })).filter(u => u.text).sort((x, y) => y.createdAt - x.createdAt)))
+            .catch(err => { console.warn('[句庫] 讀取實戰句子失敗:', err); setUsages([]); });
+    }, [pattern.id]);
+    // 存檔中鎖住重複送出；同一次提交失敗重試時沿用同一個 id（新 id 每次不同，連點會變成多句；Codex 🟠）
+    const [saving, setSaving] = useState(false);
+    const savingRef = useRef(false);
+    const pendingIdRef = useRef<{ text: string; id: string } | null>(null);
+    const idForSubmit = (text: string) => {
+        if (pendingIdRef.current?.text !== text) pendingIdRef.current = { text, id: newSentenceFields().id };
+        return pendingIdRef.current.id;
+    };
+    const resetCompose = () => {
+        pendingIdRef.current = null;
         setCheckResult(null);
         setErrorMsg(null);
-        setAttemptCountForCurrent(currentSentenceObj ? currentSentenceObj.attemptCount : 0);
-        // 換到下一句時語組選擇歸零，避免沿用到下一句（②）
+        setAttemptCountForCurrent(0);
         selectedCollocationRef.current = null;
         setSelectedCollocation(null);
-        // We don't pre-fill inputText here as we don't want to overwrite what user is typing
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [currentIndex]);
-
-        const startPractice = () => {
-        const sentences = groupSentences;
-        const targetInGroup = sentences.findIndex(s => s.checked && (s.mastery || 0) < 1000);
-        if (targetInGroup !== -1) {
-            const absoluteIndex = (pattern.exampleSentences || []).findIndex(s => s.id === sentences[targetInGroup].id);
-            setPracticeTargetIndex(absoluteIndex);
-        } else {
-            setPracticeTargetIndex(-1);
-        }
-        setIsPracticing(true);
     };
-
-    const handleNextPractice = () => {
-        const groupSentences = (pattern.exampleSentences || []).filter(s => s.groupIndex === groupIndex);
-        const uncompletedInGroup = groupSentences.filter(s => s.checked && (s.mastery || 0) < 1000);
-        if (uncompletedInGroup.length === 0) {
-            setIsPracticing(false);
-            setPracticeTargetIndex(-1);
-            return;
-        }
-        
-        const currentAbsolute = (pattern.exampleSentences || [])[practiceTargetIndex];
-        let nextInGroupIndex = groupSentences.findIndex(s => s.id === currentAbsolute?.id) + 1;
-        
-        let targetAbsolute = -1;
-        for (let i = 0; i < groupSentences.length; i++) {
-            const idx = (nextInGroupIndex + i) % groupSentences.length;
-            const s = groupSentences[idx];
-            if (s.checked && (s.mastery || 0) < 1000) {
-                targetAbsolute = (pattern.exampleSentences || []).findIndex(x => x.id === s.id);
-                break;
-            }
-        }
-        
-        if (targetAbsolute === -1 || targetAbsolute === practiceTargetIndex) {
-            setIsPracticing(false);
-            setPracticeTargetIndex(-1);
-        } else {
-            setPracticeTargetIndex(targetAbsolute);
-        }
-    };
-    
-    if (isPracticing) {
-        if (practiceTargetIndex === -1) {
-            return (
-                <div className="flex h-full flex-col items-center justify-center gap-5 overflow-y-auto px-7 py-10 text-center">
-                    <CheckCircle2 size={44} className="text-gold" aria-hidden="true" />
-                    <h3 className="text-2xl font-bold text-ink">本組10句已全部精熟</h3>
-                    <Button variant="secondary" onClick={() => setIsPracticing(false)}>返回</Button>
-                </div>
-            );
-        }
-        
-        const isLast = (pattern.exampleSentences || []).filter(s => s.groupIndex === groupIndex && s.checked && (s.mastery || 0) < 1000).length <= 1;
-        return (
-            <PatternPracticeSessionView groupIndex={groupIndex}
-                pattern={pattern}
-                sentenceIndex={practiceTargetIndex}
-                onBack={() => setIsPracticing(false)}
-                onNext={isLast ? () => setIsPracticing(false) : handleNextPractice}
-                isLastSentence={isLast}
-            />
-        );
-    }
 
     const handleCheck = async () => {
         const trimmed = inputText.trim();
@@ -210,18 +119,6 @@ export default function LanguageModelPracticeView({ pattern, groupIndex, onBack 
         }
     };
 
-    const generatePromptsInBackground = (docRef: any, sentenceId: string, sentenceText: string, uid: string) => {
-        void requestPracticeImages(pattern.id, [sentenceId]);
-        (async () => {
-            try {
-                await generateAndSavePracticeCue(pattern.id, sentenceId, sentenceText, pattern.text);
-                console.log("背景出題內容生成並儲存完成");
-            } catch (bgErr) {
-                console.error("背景生成出題內容失敗:", bgErr);
-            }
-        })();
-    };
-
     const handleConfirmSubmit = async () => {
         if (!checkResult) return;
         
@@ -234,11 +131,15 @@ export default function LanguageModelPracticeView({ pattern, groupIndex, onBack 
         // 與畫面上的按鈕同一個判斷：選了語組就要確認有用到
         if (!canSaveSentence(checkResult, collocationIdOf(selectedCollocationRef.current))) return;
         const usedCollocation = selectedCollocationRef.current;
+        if (savingRef.current) return;
+        savingRef.current = true;
+        setSaving(true);
 
         try {
-            const sentenceId = `p_${groupIndex}_${currentIndex}`;
+            const fields = { ...newSentenceFields(), id: idForSubmit(trimmed) };
+            const sentenceId = fields.id;
             const newSentenceObj: PatternExampleSentence = {
-                id: sentenceId,
+                ...fields,
                 text: trimmed,
                 checked: true,
                 checkFeedback: {
@@ -251,8 +152,6 @@ export default function LanguageModelPracticeView({ pattern, groupIndex, onBack 
                     ...(checkResult.suggestedRevision && checkResult.suggestedRevisionScope ? { suggestedRevisionScope: checkResult.suggestedRevisionScope } : {}),
                     ...(checkResult.suggestedRevision && checkResult.revisionNotes && checkResult.revisionNotes.length > 0 ? { revisionNotes: checkResult.revisionNotes } : {})
                 },
-                groupIndex,
-                mastery: 0,
                 attemptCount: attemptCountForCurrent,
                 ...sentenceCollocationFields(usedCollocation),
             };
@@ -263,20 +162,20 @@ export default function LanguageModelPracticeView({ pattern, groupIndex, onBack 
                 return sentences;
             });
 
-            const docRef = doc(db, `artifacts/${appId}/users/${uid}/languagePatterns`, pattern.id);
             setInputText('');
-            setCheckResult(null);
-
-            generatePromptsInBackground(docRef, sentenceId, trimmed, uid);
+            resetCompose();
 
         } catch (err: any) {
             console.error(err);
             setErrorMsg(err.message || '存檔失敗，請稍後再試');
+        } finally {
+            savingRef.current = false;
+            setSaving(false);
         }
     };
 
     const handleAddSeed = async (ex: { en: string; zh: string }) => {
-        if (isFinished || addingSeed || isChecking || regeneratingSeeds) return;
+        if (addingSeed || isChecking || regeneratingSeeds) return;
         const uid = auth.currentUser?.uid;
         if (!uid) return;
 
@@ -303,10 +202,11 @@ export default function LanguageModelPracticeView({ pattern, groupIndex, onBack 
                 return;
             }
 
-            const sentenceId = `p_${groupIndex}_${currentIndex}`;
+            const fields = newSentenceFields();
+            const sentenceId = fields.id;
 
             const newSentenceObj: PatternExampleSentence = {
-                id: sentenceId,
+                ...fields,
                 text,
                 checked: true,
                 checkFeedback: {
@@ -315,8 +215,6 @@ export default function LanguageModelPracticeView({ pattern, groupIndex, onBack 
                     spelling: true,
                     comment: result.comment || '來自示範例句（已通過檢查）'
                 },
-                groupIndex,
-                mastery: 0,
                 attemptCount: 0,
                 ...sentenceCollocationFields(sel)
             };
@@ -327,8 +225,7 @@ export default function LanguageModelPracticeView({ pattern, groupIndex, onBack 
                 return sentences;
             });
 
-            const docRef = doc(db, `artifacts/${appId}/users/${uid}/languagePatterns`, pattern.id);
-            generatePromptsInBackground(docRef, sentenceId, text, uid);
+            resetCompose();
         } catch (err: any) {
             console.error(err);
             setErrorMsg(err.message || '加入失敗，請稍後再試');
@@ -400,7 +297,7 @@ export default function LanguageModelPracticeView({ pattern, groupIndex, onBack 
     const collocationChecked = !!checkResult && checkResult.checkedCollocationId !== null;
     const collocationFailed = collocationChecked && checkResult?.collocationUsed !== true;
     const pickerList = collocationLibrary ? filterCollocations(collocationLibrary, pickerQuery) : [];
-    const busy = isChecking || addingSeed;
+    const busy = isChecking || addingSeed || saving;
     const checkTag = (ok: boolean, label: string) => (
         <span className={`flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${ok ? 'bg-accent-soft text-ink' : 'bg-danger/10 text-danger'}`}>
             {ok ? <Check size={12} strokeWidth={3} aria-hidden="true" /> : <XCircle size={12} aria-hidden="true" />}
@@ -423,20 +320,9 @@ export default function LanguageModelPracticeView({ pattern, groupIndex, onBack 
                 </IconButton>
                 <div className="min-w-0 flex-1">
                     <h2 className="truncate text-[15px] font-medium tracking-wide text-ink">造句練習</h2>
-                    {!isFinished && (
-                        <p className="text-[13px] text-muted">第 {groupIndex + 1} 組・第 {currentIndex + 1}/10 句</p>
-                    )}
+                    <p className="text-[13px] text-muted tabular-nums">句庫 {savedSentences.length + (usages?.length || 0)} 句・活用度 {usageCount}</p>
                 </div>
             </header>
-            {!isFinished && (
-                <div aria-hidden="true" className="mx-6 mt-3.5 grid grid-cols-10 gap-1 sm:mx-8 lg:mx-12">
-                    {Array.from({ length: 10 }, (_, i) => {
-                        const made = groupSentences.some(s => s.id === `p_${groupIndex}_${i}` && s.checked);
-                        return <span key={i} className={`h-1 rounded-full ${made ? 'bg-accent' : i === currentIndex ? 'bg-muted/70' : 'bg-line'}`} />;
-                    })}
-                </div>
-            )}
-
             <div className="mx-auto flex w-full max-w-[720px] flex-col gap-7 px-6 pt-7 sm:px-10 lg:pt-10">
                 <section className="flex flex-col gap-1.5">
                     <span className="text-xs text-muted">目標句型</span>
@@ -444,43 +330,9 @@ export default function LanguageModelPracticeView({ pattern, groupIndex, onBack 
                     <p className="text-[15px] text-ink">{pattern.meaningZh}</p>
                 </section>
 
-                {isFinished ? (
-                    <section className="flex flex-col items-center gap-4 rounded-[20px] border border-line bg-surface px-6 py-10 text-center">
-                        <CheckCircle2 size={44} className="text-accent" aria-hidden="true" />
-                        <h3 className="text-[22px] font-bold text-ink">
-                            恭喜完成第 {groupIndex + 1} 組 10 句造句！
-                        </h3>
-                        <p className="max-w-md text-sm leading-relaxed text-muted">
-                            您已經完成了這個句型的基本練習，現在可以開始念出來練習了。
-                        </p>
-                        {justUnlocked !== null && (
-                            <div className="relative flex items-center gap-2.5 rounded-full border border-gold/35 bg-gold/12 px-5 py-2.5 text-[15px] font-bold text-gold animate-pop-in">
-                                {/* 金點向外散開（只播一次） */}
-                                {UNLOCK_SPARKS.map(([x, y], i) => (
-                                    <span
-                                        key={i}
-                                        aria-hidden="true"
-                                        className="pointer-events-none absolute left-1/2 top-1/2 -ml-[2.5px] -mt-[2.5px] size-[5px] rounded-full bg-gold animate-burst"
-                                        style={{ '--burst-x': `${x}px`, '--burst-y': `${y}px` } as React.CSSProperties}
-                                    />
-                                ))}
-                                <svg width="22" height="22" viewBox="0 0 34 34" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true" className="shrink-0">
-                                    <rect x="7" y="15" width="20" height="14" rx="3" />
-                                    <path d="M11 15v-4a6 6 0 0 1 12 0v4" className="animate-unlock" style={{ transformOrigin: '11px 15px', transformBox: 'view-box' }} />
-                                </svg>
-                                已解鎖第 {justUnlocked + 1} 組！
-                            </div>
-                        )}
-                        <Button size="lg" onClick={startPractice} icon={<Play size={18} aria-hidden="true" />} className="mt-2">
-                            開始練習
-                        </Button>
-                    </section>
-                ) : !composable ? (
+                {!composable ? (
                     <section className="flex flex-col items-center gap-4 rounded-[20px] border border-line bg-surface px-6 py-10 text-center">
                         <p className="max-w-md text-sm leading-relaxed text-ink">語組不單獨造句。造結構句型、片語或諺語的句子時，可以選用這個語組。</p>
-                        {groupSentences.some(s => s.checked && (s.mastery || 0) < 1000) && (
-                            <Button onClick={startPractice} icon={<Play size={18} aria-hidden="true" />}>練習已造的句子</Button>
-                        )}
                     </section>
                 ) : (
                     <>
@@ -550,7 +402,7 @@ export default function LanguageModelPracticeView({ pattern, groupIndex, onBack 
                                     onChange={handleTextChange}
                                     placeholder="Type your sentence here..."
                                     className="min-h-32 w-full resize-none rounded-2xl border border-muted/35 bg-surface px-4 py-3 font-reading text-[19px] leading-[1.45] text-ink placeholder:text-muted transition-colors focus-visible:border-accent focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-accent disabled:opacity-60"
-                                    disabled={isChecking}
+                                    disabled={isChecking || saving}
                                 />
                             </label>
 
@@ -610,7 +462,7 @@ export default function LanguageModelPracticeView({ pattern, groupIndex, onBack 
                                                 </Button>
                                             )}
                                             {canSaveSentence(checkResult, selectedId) && (
-                                                <Button onClick={handleConfirmSubmit} icon={<Check size={16} aria-hidden="true" />} className={checkResult.suggestedRevision ? '' : 'sm:col-span-2'}>
+                                                <Button onClick={handleConfirmSubmit} disabled={saving} icon={saving ? <Loader2 size={16} className="animate-spin" aria-hidden="true" /> : <Check size={16} aria-hidden="true" />} className={checkResult.suggestedRevision ? '' : 'sm:col-span-2'}>
                                                     確認送出, 完成這句
                                                 </Button>
                                             )}
@@ -693,6 +545,36 @@ export default function LanguageModelPracticeView({ pattern, groupIndex, onBack 
                         </section>
                     </>
                 )}
+
+                {(pattern.exampleSentences || []).length >= 300 && (
+                    <p role="status" className="text-[13px] text-warn">這個句型的句子很多了（{(pattern.exampleSentences || []).length} 句），資料接近儲存上限，建議改到情境接話裡練習</p>
+                )}
+
+                {/* 句庫：造過的句子＋情境接話存進來的句子（語言模型改版 ④） */}
+                <section aria-label="句庫" className="flex flex-col gap-1">
+                    <h3 className="pb-2 text-[15px] font-bold text-ink">句庫</h3>
+                    {savedSentences.length === 0 && (usages?.length || 0) === 0 ? (
+                        <p className="py-3 text-sm text-muted">還沒有句子，先造第一句吧</p>
+                    ) : (
+                        <ul className="flex flex-col">
+                            {(usages || []).map(u => (
+                                <li key={`u-${u.id}`} className="flex items-start gap-3 border-t border-line py-2.5">
+                                    <span className="mt-0.5 shrink-0 rounded-full bg-accent-soft px-2 py-0.5 text-[11px] text-ink">實戰</span>
+                                    <p lang="en" className="min-w-0 font-reading text-[16px] leading-snug text-ink break-words">{u.text}</p>
+                                </li>
+                            ))}
+                            {[...savedSentences].reverse().map(s => (
+                                <li key={s.id} className="flex items-start gap-3 border-t border-line py-2.5">
+                                    <span className="mt-0.5 shrink-0 rounded-full border border-line px-2 py-0.5 text-[11px] text-muted">造句</span>
+                                    <div className="flex min-w-0 flex-col gap-0.5">
+                                        <p lang="en" className="font-reading text-[16px] leading-snug text-ink break-words">{s.text}</p>
+                                        {s.collocationText && <p className="text-xs text-muted">搭配語組：<span lang="en" className="font-reading">{s.collocationText}</span></p>}
+                                    </div>
+                                </li>
+                            ))}
+                        </ul>
+                    )}
+                </section>
             </div>
 
             <ConfirmDialog

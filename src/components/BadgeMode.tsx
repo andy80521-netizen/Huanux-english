@@ -9,7 +9,7 @@ import { badgeSummary, nextBadge, badgeRows, BADGE_TIERS, BadgeRow } from '../ut
 import { patternLoadReducer, initialLoadState } from '../utils/loadState';
 import { countUpValue } from '../utils/countUp';
 
-// 勳章房（UI 改版 ④）：總覽三枚印章、下一枚勳章、所有句型的精熟進度。只讀，不寫任何資料。
+// 勳章房（UI 改版 ④）：總覽三枚印章、下一枚勳章、所有句型的活用度進度（語言模型改版 ④）。只讀，不寫任何資料。
 
 /** 系統是否開啟「減少動態效果」（數字跑動與逐列延遲是 JS，全域 CSS 規則管不到） */
 const prefersReducedMotion = () => {
@@ -52,8 +52,8 @@ const TIER_PILL: Record<string, string> = {
 };
 
 const PatternRow: React.FC<{ row: BadgeRow; intro: boolean; delay: number }> = ({ row, intro, delay }) => {
-    const width = Math.min(100, row.mastered);
-    const done = row.mastered >= 100;
+    const width = Math.min(100, row.usage);
+    const done = row.tier === '精通';
     return (
         <li className={`flex flex-col gap-2.5 border-t border-line py-4 ${intro ? 'animate-rise-in' : ''}`} style={intro ? { animationDelay: `${delay}ms` } : undefined}>
             <div className="flex items-start justify-between gap-3">
@@ -74,14 +74,14 @@ const PatternRow: React.FC<{ row: BadgeRow; intro: boolean; delay: number }> = (
                     {BADGE_TIERS.slice(0, 2).map((t) => (
                         <span
                             key={t.target}
-                            className={`absolute -top-[3px] h-3 w-0.5 rounded-full ${row.mastered >= t.target ? 'bg-accent' : 'bg-muted/60'}`}
+                            className={`absolute -top-[3px] h-3 w-0.5 rounded-full ${row.usage >= t.target ? 'bg-accent' : 'bg-muted/60'}`}
                             style={{ left: `${t.target}%` }}
                         />
                     ))}
                 </span>
                 <span className="flex flex-wrap items-baseline justify-between gap-x-3 text-[12px] text-muted">
-                    <span>已精熟 <span className="font-reading text-[15px] text-ink">{row.mastered}</span> / 100</span>
-                    <span>{row.next ? `還差 ${row.remaining} 句到「${row.next.tier}」` : '三枚勳章都已取得'}</span>
+                    <span>活用度 <span className="font-reading text-[15px] text-ink">{row.usage}</span> / 100</span>
+                    <span>{row.next ? `還差 ${row.remaining} 到「${row.next.tier}」` : '三枚勳章都已取得'}</span>
                 </span>
             </div>
         </li>
@@ -133,7 +133,7 @@ export default function BadgeMode() {
     const header = (
         <div className="flex flex-col gap-1.5">
             <h1 className="text-[22px] font-bold tracking-wide text-ink lg:text-[26px]">成就徽章</h1>
-            <p className="text-[13px] leading-relaxed text-muted lg:text-sm">精熟 10 句即「可用」，40 句「熟練」，100 句「精通」</p>
+            <p className="text-[13px] leading-relaxed text-muted lg:text-sm">活用度 10 即「可用」，40「熟練」，100「精通」（活用度＝造句＋在情境接話、複述中用對的次數）</p>
         </div>
     );
 
@@ -216,7 +216,7 @@ export default function BadgeMode() {
                                 <h2 id="next-badge-h" className="text-[12px] font-medium text-muted">下一枚勳章</h2>
                                 <span lang="en" className="font-reading text-[20px] leading-snug text-ink break-words">{next.pattern.text}</span>
                                 <span className="text-[13px] text-ink/80">
-                                    再精熟 <span className="font-reading text-[17px] text-accent">{next.remaining}</span> 句就是「{next.tier}」
+                                    活用度再 <span className="font-reading text-[17px] text-accent">{next.remaining}</span> 就是「{next.tier}」
                                 </span>
                             </div>
                         </section>

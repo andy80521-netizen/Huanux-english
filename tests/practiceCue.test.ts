@@ -151,11 +151,6 @@ describe('中文題目也用對話形式（擁有者 10/31 核准）', () => {
     expect(c).toContain('她的手稿有消息嗎？');
     expect(c).not.toContain('published');
   });
-  it('練習畫面：中文題目顯示「對方說」「你想說」', () => {
-    const view = read('src/components/PatternPracticeSessionView.tsx');
-    expect(view).toContain('你想說');
-    expect(view).toMatch(/cue\.partnerLineZh/);
-  });
 });
 
 describe('英文題目（驗收 4b：對方的一句話＋英文改寫的意思）', () => {
@@ -187,10 +182,6 @@ describe('英文題目（驗收 4b：對方的一句話＋英文改寫的意思�
     const without = applyCueToSentence({ ...s, partnerLineEn: 'old', meaningEn: 'old' }, { situationZh: '情', meaningZh: '意', cueVerified: true });
     expect('partnerLineEn' in without).toBe(false);
     expect('meaningEn' in without).toBe(false);
-  });
-  it('練習畫面：英文題目先播語音、文字預設隱藏，中文意思在「看提示」', () => {
-    const view = read('src/components/PatternPracticeSessionView.tsx');
-    for (const w of ['顯示文字', '對方說', '你想表達', '看提示']) expect(view).toContain(w);
   });
 });
 
@@ -226,13 +217,6 @@ describe('看過單字提示不加熟練度（驗收 7）', () => {
     expect(canAccumulateWithHint({ errors: 0 }, true)).toBe(false);
     expect(canAccumulateWithHint({ errors: 1 }, false)).toBe(false);
   });
-  it('練習畫面用這個判斷，維持複習回報的 isExact 也一樣', () => {
-    const view = read('src/components/PatternPracticeSessionView.tsx');
-    expect(view).toMatch(/canAccumulateWithHint\(scores, usedWordHintRef\.current\)/);
-    expect(view).not.toMatch(/canAccumulatePattern\(scores\)/);
-    expect(view).toContain('看單字提示');
-    expect(view).toContain('看過單字提示，這次熟練度不增加');
-  });
 });
 
 describe('寫入新題目（驗收 8）', () => {
@@ -254,7 +238,7 @@ describe('寫入新題目（驗收 8）', () => {
 });
 
 describe('畫面不再使用舊題目欄位（驗收 9）', () => {
-  for (const f of ['src/components/PatternPracticeSessionView.tsx', 'src/components/GroupDetailView.tsx', 'src/components/TodayReviewView.tsx', 'src/components/LanguageModelPracticeView.tsx', 'src/services/practicePrompts.ts']) {
+  for (const f of ['src/components/TodayReviewView.tsx', 'src/components/LanguageModelPracticeView.tsx']) {   // 舊練習畫面已隨語言模型改版 ④ 移除
     it(f, () => {
       const src = read(f);
       expect(src).not.toMatch(/qaQuestion|situationalPrompt/);
@@ -278,9 +262,5 @@ describe('審查修正（Codex 第 1 輪）', () => {
     expect(englishCueUsable({ ...base, meaningEn: 'She was exhausted, and as a result she dozed off right away.' }, target, 'so ... that ...')).toBe(true);
     expect(englishCueUsable({ ...base, meaningEn: 'Not only did he sing, but also he danced all night.' }, 'He not only sang but also danced.', 'not only ... but also ...')).toBe(false);
     expect(englishCueUsable({ ...base, meaningEn: 'He sang and he danced as well, the whole night.' }, 'He not only sang but also danced.', 'not only ... but also ...')).toBe(true);
-  });
-  it('當場產生的題目保留品質檢查結果，畫面優先讀它', () => {
-    const view = read('src/components/PatternPracticeSessionView.tsx');
-    expect(view).toMatch(/const cueVerified = generatedCue \? generatedCue\.cueVerified : sentenceObj\?\.cueVerified;/);
   });
 });

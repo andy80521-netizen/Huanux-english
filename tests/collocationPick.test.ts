@@ -143,7 +143,4 @@ describe('前端接線', () => {
     expect(s).toContain('被用在哪些句子');
     expect(s).toMatch(/findCollocationUsages\(/);
   });
-  it('組內句子列表顯示用到的語組', () => {
-    expect(read('src/components/GroupDetailView.tsx')).toMatch(/sentence\.collocationText/);
-  });
 });
