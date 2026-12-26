@@ -187,6 +187,11 @@ describe('三個畫面接線（驗收 4、5）', () => {
   it('影子跟讀：原音要等收音確認後才播', () => {
     expect(read('src/components/ShadowingPracticeView.tsx')).toMatch(/playAfterRecordingStarts\([^)]*\{[\s\S]*?waitLive:/);
   });
+  // 念出來練習的「準備中…」已隨語言模型改版 ④ 移除；影子跟讀與複述保留
+  it('準備中的文案', () => {
+    expect(read('src/components/ShadowingPracticeView.tsx')).toContain('準備麥克風…');
+    expect(read('src/components/RetellView.tsx')).toContain('準備中…');
+  });
 });
 
 describe('審查修正（Codex 第 1 輪）', () => {

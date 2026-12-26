@@ -35,7 +35,12 @@ export async function updatePatternSentences(
     // 語言模型改版：造完第一句（已檢查句數 0→1）且還沒有 review → 同一筆交易寫入「隔天到期」（docs/plans/lm-revamp.md A）
     const firstReview = firstReviewIfNeeded(before, next, data?.review as PatternReview | undefined, Date.now());
     // 活用度跨過門檻 → 記錄勳章（只升不降；語言模型改版 ④）
-    const tier = nextBadgeTierEarned(data?.badgeTierEarned, getUsageCount({ exampleSentences: next, appliedCount: data?.appliedCount }));
+    // 寫入前已達到的門檻也一起補記（舊句型沒有 badgeTierEarned；之後就算句數下降也不收回）
+    const usageAfter = Math.max(
+      getUsageCount({ exampleSentences: before, appliedCount: data?.appliedCount }),
+      getUsageCount({ exampleSentences: next, appliedCount: data?.appliedCount }),
+    );
+    const tier = nextBadgeTierEarned(data?.badgeTierEarned, usageAfter);
     tx.update(patternRef, { exampleSentences: next, ...(firstReview ? { review: firstReview } : {}), ...(tier ? { badgeTierEarned: tier } : {}) });
     return next;
   });

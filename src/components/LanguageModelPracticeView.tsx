@@ -77,7 +77,16 @@ export default function LanguageModelPracticeView({ pattern, onBack }: Props) {
             .then(snap => setUsages(snap.docs.map(d => ({ id: d.id, text: String(d.data().text || ''), createdAt: Number(d.data().createdAt) || 0 })).filter(u => u.text).sort((x, y) => y.createdAt - x.createdAt)))
             .catch(err => { console.warn('[句庫] 讀取實戰句子失敗:', err); setUsages([]); });
     }, [pattern.id]);
+    // 存檔中鎖住重複送出；同一次提交失敗重試時沿用同一個 id（新 id 每次不同，連點會變成多句；Codex 🟠）
+    const [saving, setSaving] = useState(false);
+    const savingRef = useRef(false);
+    const pendingIdRef = useRef<{ text: string; id: string } | null>(null);
+    const idForSubmit = (text: string) => {
+        if (pendingIdRef.current?.text !== text) pendingIdRef.current = { text, id: newSentenceFields().id };
+        return pendingIdRef.current.id;
+    };
     const resetCompose = () => {
+        pendingIdRef.current = null;
         setCheckResult(null);
         setErrorMsg(null);
         setAttemptCountForCurrent(0);
@@ -122,9 +131,12 @@ export default function LanguageModelPracticeView({ pattern, onBack }: Props) {
         // 與畫面上的按鈕同一個判斷：選了語組就要確認有用到
         if (!canSaveSentence(checkResult, collocationIdOf(selectedCollocationRef.current))) return;
         const usedCollocation = selectedCollocationRef.current;
+        if (savingRef.current) return;
+        savingRef.current = true;
+        setSaving(true);
 
         try {
-            const fields = newSentenceFields();
+            const fields = { ...newSentenceFields(), id: idForSubmit(trimmed) };
             const sentenceId = fields.id;
             const newSentenceObj: PatternExampleSentence = {
                 ...fields,
@@ -156,6 +168,9 @@ export default function LanguageModelPracticeView({ pattern, onBack }: Props) {
         } catch (err: any) {
             console.error(err);
             setErrorMsg(err.message || '存檔失敗，請稍後再試');
+        } finally {
+            savingRef.current = false;
+            setSaving(false);
         }
     };
 
@@ -282,7 +297,7 @@ export default function LanguageModelPracticeView({ pattern, onBack }: Props) {
     const collocationChecked = !!checkResult && checkResult.checkedCollocationId !== null;
     const collocationFailed = collocationChecked && checkResult?.collocationUsed !== true;
     const pickerList = collocationLibrary ? filterCollocations(collocationLibrary, pickerQuery) : [];
-    const busy = isChecking || addingSeed;
+    const busy = isChecking || addingSeed || saving;
     const checkTag = (ok: boolean, label: string) => (
         <span className={`flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${ok ? 'bg-accent-soft text-ink' : 'bg-danger/10 text-danger'}`}>
             {ok ? <Check size={12} strokeWidth={3} aria-hidden="true" /> : <XCircle size={12} aria-hidden="true" />}
@@ -387,7 +402,7 @@ export default function LanguageModelPracticeView({ pattern, onBack }: Props) {
                                     onChange={handleTextChange}
                                     placeholder="Type your sentence here..."
                                     className="min-h-32 w-full resize-none rounded-2xl border border-muted/35 bg-surface px-4 py-3 font-reading text-[19px] leading-[1.45] text-ink placeholder:text-muted transition-colors focus-visible:border-accent focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-accent disabled:opacity-60"
-                                    disabled={isChecking}
+                                    disabled={isChecking || saving}
                                 />
                             </label>
 
@@ -447,7 +462,7 @@ export default function LanguageModelPracticeView({ pattern, onBack }: Props) {
                                                 </Button>
                                             )}
                                             {canSaveSentence(checkResult, selectedId) && (
-                                                <Button onClick={handleConfirmSubmit} icon={<Check size={16} aria-hidden="true" />} className={checkResult.suggestedRevision ? '' : 'sm:col-span-2'}>
+                                                <Button onClick={handleConfirmSubmit} disabled={saving} icon={saving ? <Loader2 size={16} className="animate-spin" aria-hidden="true" /> : <Check size={16} aria-hidden="true" />} className={checkResult.suggestedRevision ? '' : 'sm:col-span-2'}>
                                                     確認送出, 完成這句
                                                 </Button>
                                             )}
@@ -551,7 +566,10 @@ export default function LanguageModelPracticeView({ pattern, onBack }: Props) {
                             {[...savedSentences].reverse().map(s => (
                                 <li key={s.id} className="flex items-start gap-3 border-t border-line py-2.5">
                                     <span className="mt-0.5 shrink-0 rounded-full border border-line px-2 py-0.5 text-[11px] text-muted">造句</span>
-                                    <p lang="en" className="min-w-0 font-reading text-[16px] leading-snug text-ink break-words">{s.text}</p>
+                                    <div className="flex min-w-0 flex-col gap-0.5">
+                                        <p lang="en" className="font-reading text-[16px] leading-snug text-ink break-words">{s.text}</p>
+                                        {s.collocationText && <p className="text-xs text-muted">搭配語組：<span lang="en" className="font-reading">{s.collocationText}</span></p>}
+                                    </div>
                                 </li>
                             ))}
                         </ul>

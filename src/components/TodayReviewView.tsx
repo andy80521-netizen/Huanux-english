@@ -59,7 +59,7 @@ export default function TodayReviewView({ tabs, onStartDialogue, onOpenPattern }
     }, [user, retryKey]);
 
     const shell = (body: React.ReactNode) => (
-        <div className="flex h-full flex-col px-5 pt-4 sm:px-8 lg:px-14 lg:pt-9">
+        <div className="flex h-full flex-col overflow-y-auto px-5 pt-4 sm:px-8 lg:px-14 lg:pt-9">
             {tabs && <div className="lg:flex lg:justify-end">{tabs}</div>}
             {body}
         </div>

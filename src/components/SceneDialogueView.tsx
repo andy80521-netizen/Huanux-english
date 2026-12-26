@@ -177,7 +177,7 @@ export default function SceneDialogueView({ tabs }: { tabs?: React.ReactNode }) 
     const imageCount = pickGameScenes(scenes).filter(p => !p.textOnly).length;
 
     return (
-        <div className="flex h-full flex-col px-5 pt-4 sm:px-8 lg:px-14 lg:pt-9">
+        <div className="flex h-full flex-col overflow-y-auto px-5 pt-4 sm:px-8 lg:px-14 lg:pt-9">
             {tabs && <div className="mb-4">{tabs}</div>}
             <audio ref={audioRef} playsInline preload="auto" className="hidden" />
 

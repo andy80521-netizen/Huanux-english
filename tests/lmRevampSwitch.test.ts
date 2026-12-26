@@ -94,3 +94,31 @@ describe('移除舊練習與 10×10', () => {
     expect(read('src/components/LanguageModelDetailView.tsx')).not.toMatch(/MasteryMap|GroupSelectionView|maintenance|getMasteredCount/);
   });
 });
+
+// ── 審查第 1 輪補充（Codex、子代理）──
+describe('審查第 1 輪補充', () => {
+  it('勳章房改用活用度（BadgeRow.usage），不再讀 mastered', () => {
+    const s = read('src/components/BadgeMode.tsx');
+    expect(s).toMatch(/row\.usage/);
+    expect(s).not.toMatch(/row\.mastered/);
+  });
+  it('造句存檔中鎖住重複送出、重試沿用同一個 id', () => {
+    const s = read('src/components/LanguageModelPracticeView.tsx');
+    expect(s).toMatch(/if \(savingRef\.current\) return;/);
+    expect(s).toMatch(/idForSubmit\(trimmed\)/);
+    expect(s).toMatch(/disabled=\{saving\}/);
+  });
+  it('今日複習與情境接話可以捲動', () => {
+    expect(read('src/components/TodayReviewView.tsx')).toContain('overflow-y-auto');
+    expect(read('src/components/SceneDialogueView.tsx')).toContain('overflow-y-auto');
+  });
+  it('句庫顯示句子用到的語組；情境接話結算列出新勳章', () => {
+    expect(read('src/components/LanguageModelPracticeView.tsx')).toMatch(/s\.collocationText/);
+    expect(read('src/components/SceneDialogueView.tsx')).toContain('這局拿到新勳章');
+  });
+  it('badgeRows 的下一個門檻與差多少', () => {
+    const [r] = badgeRows([pat('a', 12, { appliedCount: 20 }) as any]);
+    expect(r.next).toEqual({ tier: '熟練', target: 40 });
+    expect(r.remaining).toBe(8);
+  });
+});
