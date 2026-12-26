@@ -18,3 +18,13 @@ export function getPatternStage(pattern: Pick<LanguagePattern, 'exampleSentences
   if (n >= STAGE_THRESHOLDS.usable) return { stage: 'usable', label: '可用', className: 'bg-accent-soft text-ink' };
   return { stage: 'learning', label: '學習中', className: 'bg-surface-2 text-muted border border-line' };
 }
+
+/**
+ * 活用度（語言模型改版 docs/plans/lm-revamp.md）：已通過檢查的句數＋情境接話／複述用對的次數。
+ * 讀取時計算、不另存總數，舊句型不需改寫資料。第 ④ 批起勳章與階段改看這個值；getMasteredCount 保留到 ④。
+ */
+export function getUsageCount(pattern: Pick<LanguagePattern, 'exampleSentences'> & { appliedCount?: number }): number {
+  const checked = (pattern.exampleSentences || []).filter(s => s.checked).length;
+  const applied = Number(pattern.appliedCount);
+  return checked + (Number.isFinite(applied) ? Math.max(0, Math.floor(applied)) : 0);
+}
