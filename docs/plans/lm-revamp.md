@@ -51,84 +51,175 @@
 - `netlify/shared/prompts.ts`
 - `docs/plans/partner-line-variety.md`
 - `docs/plans/auto-shadow-mic-stop.md`
+- `src/utils/micSession.ts`
+- `src/utils/badges.ts`
 
-## 做法（草案）
+## 做法（草案；已整合問題盤點）
 
 ### A. 資料模型（只新增、不改寫既有資料）
+- 情境庫、對方說快取、接話紀錄**都在各使用者底下**（`artifacts/{appId}/users/{uid}/…`），不跨帳號共用（盤點 S-9）
 - `LanguagePattern` 新增選填欄位（舊句型沒有時以預設值讀取）：
   - `appliedCount?: number` — 情境接話／複述用對的累計次數
-  - `review?: { level: number; dueAt: number; lastReviewedAt?: number; lastResult?: 'correct' | 'hint' | 'wrong' }` — `level` 是間隔表索引（0＝2 天…5＝180 天），`dueAt` 是雪梨日
-- **活用度＝已通過檢查的句數（`exampleSentences` 中 `checked`）＋ `appliedCount`**：讀取時計算，不另存總數 → 舊資料不需改寫，起始活用度自動等於已通過檢查句數
+  - `review?: { level: number; dueAt: number; lastReviewedAt?: number; lastResult?: 'correct' | 'hint' | 'wrong'; appliedTurnIds?: string[] }`
+    - `level` 是間隔表索引（0＝2 天…5＝180 天）
+    - `dueAt` 是**時間戳**，一律以 `addSydneyCalendarDays` 產生、以 `isSydneyDateReached` 判斷到期（沿用 `maintenance.dueAt` 的慣例；盤點 D-2、F-2）
+    - `appliedTurnIds`：最近套用過的輪次 id（最多 30 筆），交易內同一個 turnId 不重複套用（防重試重複 +1、重複退兩格；盤點 F-1）
+- **活用度＝已通過檢查的句數＋`appliedCount`**，讀取時計算（新函式 `getUsageCount`）；`usages` 子集合**不計入**（避免與 `appliedCount` 重複；盤點 D-9）
+  - 示範例句通過檢查後加入也算 +1（需擁有者確認，見「需要擁有者決定」）
+  - `getMasteredCount` **保留到 ④**（維持複習初始化、複述排序還在用；盤點 D-3、S-5）
 - **實戰句庫**：
-  - 造句仍寫入 `exampleSentences`（沿用檢查與存檔流程）；新造的句子**不再有 `groupIndex`**（型別改選填），id 改 `s_{時間}_{亂數}`，舊 `p_{g}_{i}` 句子照舊可讀
-  - 情境接話存下的句子另存子集合 `languagePatterns/{id}/usages/{autoId}`：`{ text, original, sceneId, sessionId, createdAt, verdict }` → 避免句型文件超過 1MB（比照重逢 `sightings` 子集合）
-  - 句型詳情的句庫＝兩者合併顯示
-- **情境庫**：新集合 `scenes/{sceneId}`（使用者底下）：`{ titleZh, category(13 大類), settingZh, settingEn（產圖用）, source: 'preset' | 'material', materialId?, imageUrl?, imagePath?, imageStatus, createdAt, lastUsedAt? }`
-- **對方說快取**：`scenes/{sceneId}/openers/{hash(到期句型組合)}`：`{ partnerLineEn, partnerLineZh, partnerLineType, targetPatternIds, createdAt }`
-- **接話紀錄**：`sceneSessions/{sessionId}`：每張圖的每一輪（對方說、使用者逐字稿、判定結果、修正、是否看提示）——供結算畫面、診斷與日後分析
-- **第一次到期日**：`review` 不存在且句型有 ≥1 句已檢查 → 以 `hash(patternId) % 7 + 1` 天後為虛擬到期日顯示；第一次被判定（用對／用錯）時才寫入 `review`（不做批次初始化）；改版後新造第一句的句型 → 寫入 `review = { level: 0, dueAt: 隔天 }`
+  - 造句仍寫入 `exampleSentences`；**①～③ 期間舊造句頁照舊寫 `p_{g}_{i}` 與 `groupIndex`**，新 id `s_{時間}_{亂數}`、`groupIndex` 選填要等 ④ 新造句頁一起上線（盤點 D-4）
+  - ④ 的新句子仍寫 `mastery: 0` 與很遠的 `nextAvailableAt`，萬一在 Netlify 退回上一版，舊今日複習不會把它們全列為待練（盤點 D-10）
+  - ④ 起新句子不再背景產生舊題目（降低 1MB 風險）；句型文件接近上限時顯示警示（盤點 D-8）
+  - 情境接話存下的句子：子集合 `languagePatterns/{id}/usages/{turnId}_{patternId}`，用 `setDoc`（重複按不會多存；盤點 F-7）
+  - 刪除句型時一併刪 `usages` 子集合（`patternDelete.ts`；盤點 D-6）
+- **情境庫**：`scenes/{sceneId}`：`{ titleZh, category, settingZh, settingEn, source, materialId?, imageUrl?, imagePath?, imageStatus: 'none' | 'generating' | 'done' | 'failed', imageAttempts, imageRequestedAt?, createdAt, lastUsedAt? }`
+- **對方說快取**：`scenes/{sceneId}/openers/{hash}`
+- **接話紀錄**：`sceneSessions/{sessionId}`（sessionId＝`Date.now()`＋亂數，不用模組計數器；盤點 F-4）：每輪的對方說、逐字稿、判定、修正、看提示的句型、存到哪個句型（`savedTo`）
+  - 逐字稿永久保存、目前沒有刪除方式（🟡，見「需要擁有者決定」）
+- **第一次到期日**：
+  - 常數 `REVAMP_START`（改版 ③ 上線的雪梨日）為錨點：舊句型虛擬到期日＝`REVAMP_START + hash(patternId) % 7 + 1` 天，讀取時計算、結果固定（盤點 D-1、F-2）
+  - 第一次被判定時才在交易內寫入 `review`
+  - 「造完第一句隔天到期」的定義：交易內已檢查句數由 0 變 1 **且** `review` 不存在；已有句子的舊句型新造一句不會蓋掉虛擬日（盤點 D-5）
+- **Firestore 規則不在 repo**：新路徑（`scenes`、`openers`、`sceneSessions`、`usages`）要在預覽網站實際寫入驗證（盤點 D-7、S-9）
 
 ### B. 間隔複習邏輯（純函式 `src/utils/patternReview.ts`）
 - `REVIEW_INTERVALS = [2, 4, 8, 30, 90, 180]`
-- `applyReviewResult(review, result, today)`：
-  - 到期（`dueAt <= today`）且用對 → `level = min(level+1, 5)`，`dueAt = today + INTERVALS[level]`
-  - 看提示後用對 → `level` 不變，`dueAt = today + INTERVALS[level]`
-  - 用錯（不論是否到期）→ `level = max(level-2, 0)`，`dueAt = today + INTERVALS[level]`
-  - 未到期但用對 → `level` 不變，`dueAt = max(dueAt, today + INTERVALS[level])`（提早用對不升級，避免同一天連升）
-- 例：第一次到期日用對 → 4 天後；再用對 → 8 天後 → 30 → 90 → 180；在 30 天那級用錯 → 4 天後（與擁有者核准的例子一致）
-- `isOverdue(review, today) = today - dueAt > 7`
+- `applyReviewResult(review, result, now)`（`now` 在**寫入當下**取得並傳進交易，不用畫面記住的日期；盤點 F-3）：
+  - 到期且用對 → `level = min(level+1, 5)`，`dueAt = now + INTERVALS[level]` 天
+  - 看提示後用對 → `level` 不變，`dueAt = now + INTERVALS[level]` 天
+  - 用錯（不論是否到期）→ `level = max(level-2, 0)`，`dueAt = now + INTERVALS[level]` 天
+  - 未到期但用對 → `level` 不變，`dueAt = max(dueAt, now + INTERVALS[level] 天)`（提早用對不升級）
+- 例：第一次到期日用對 → 4 天後 → 8 → 30 → 90 → 180；在 30 天那級用錯 → 4 天後（與擁有者核准的例子一致）
+- `isOverdue`：以雪梨日差計算（> 7 天）
+- **一律在交易內讀最新 `review` 再算**（同一局第 1、3 張圖都用對同一句型不會連升兩級；盤點 F-1）
 
 ### C. 情境庫與情境圖
-- 固定情境清單常數（約 30 個，涵蓋倉庫、超市、電話客服、看房、醫療掛號、交通、社交…，每個含 `settingEn` 與 13 大類）
-- 教材情境：新教材存檔後（或第一次開情境接話時），以文字 AI 從最近 3 份跟讀教材產生 1～2 個情境描述（不重複既有）
-- 產圖：新 Background Function `generate-scene-image`（沿用 `generateCloudflareImage`、寫實攝影、主體置中、提示詞只寫正面描述），依 `settingEn` 產圖，寫回 `scenes/{id}`；Cloudflare 失敗不使用付費，隔天補
-- 維持至少 30 張有圖的情境；不足時背景補產（一次最多 N 張、6 小時內不重複請求，比照練習圖片）
+- 固定情境清單常數（約 30 個，涵蓋倉庫、超市、電話客服、看房、醫療掛號、交通、社交…，含 13 大類與 `settingEn`）
+- `settingEn` 撰寫規則沿用 `buildSentenceScene`：不提文字、招牌、螢幕、logo、真人姓名；人物中景、淺景深；教材產生的情境後端再過濾 sign／label／screen／menu／poster 等字，有就重產（盤點 P-9）
+- 教材情境：從最近 3 份跟讀教材產生 1～2 個情境描述（不重複既有）
+- 新 Background Function `generate-scene-image`：驗證 ID Token、寫入路徑限定該使用者（比照 `extract-batch`）；沿用 `generateCloudflareImage`；不使用付費
+- 補產：一次最多 5 張、`imageStatus: 'generating'`＋開始時間防兩台裝置重複產；同一情境失敗 3 次標 `failed` 不再補（盤點 P-9）；**練習看圖題優先**，情境補產每次數量小（盤點 S-3）
+- Cloudflare 每天約可產 170 張（依公開計價估算，需實測），30 張情境庫足夠
 
 ### D. 情境接話（核心）
-- 新元件 `SceneDialogueView`（一局 5 張圖）：每張圖 → 取得對方說（快取或產生）→ 播放 → 8 秒內開口錄音（沿用 `micSession`、靜音偵測、PR #70 的收音判斷）→ 轉文字（沿用錄音轉文字）→ AI 判斷 → 顯示結果 → 對方依你的回答再說一句（最多 3 輪）→ 下一張圖
-- 新 `ai-text` task：
-  - `sceneOpener`：輸入情境、到期與過期句型（文字＋中文意思＋使用時機，最多 N 個）、建議類型 → 回傳對方說（英文＋中文＋類型）
-  - `sceneTurn`：輸入情境、到目前為止的對話、使用者逐字稿、**正在練習的句型清單**（文字＋中文意思＋使用時機）→ 回傳 `usedPatterns: [{ patternId, verdict: 'correct' | 'better' | 'wrong', note, correctedSentence }]`、`connected: boolean`、`toneNote?`、`nextPartnerLine?`（最後一輪不給）
-  - 後端驗證：patternId 逐筆比對傳入清單、verdict 白名單、字數上限；對方說只放那句話本身（沿用 PR #69 的去前綴、去 emoji、字數上限、洩漏檢查思路）
-- **看提示**：每一輪可按「看提示」顯示到期句型中你造過的一句；看過後該輪用對 → 判定為 `hint`
-- **寫入**（交易）：每個用到的句型依判定更新 `appliedCount`（用對、🟡、看提示都 +1）與 `review`（`applyReviewResult`）
-- **結算畫面**：每張圖的對話、用到的句型與判定、修正說法、語氣提醒、「到期但沒用到」清單；每句可「存進句庫」（用到多個句型時選一個）
-- **自動模式**：對方說完自動錄音、靜音送出、自動下一輪（沿用自動練習的開始手勢、Wake Lock、停止條件）
+**錄音與播放（共用 hook，從 `PatternPracticeSessionView` 抽出）**
+- 抽出 `playSpeech／playSequence`、開始手勢解鎖（SILENT_AUDIO＋`mic.acquire`）、`startRecording` 的三道麥克風保護、`monitorVolume` 成共用 hook；不整個沿用與熟練度綁死的 `PatternPracticeSessionView`（盤點 I-9）
+- **收音判斷改用 PR #70 的方案 B**（`onDetail`＋已確認／點擊開始），不沿用 PR #60 的再取樣 500ms（否則安靜房間每輪都停；盤點 I-1 🔴）
+- **開口時限 8 秒改成參數**：起點是對方語音的 `onended`（或改顯示文字時）；`silenceDetection` 的開口前等待改為可設定；「沒開口」只記為這一輪的結果，**不算進連續沒聲音停止**（盤點 I-2 🔴）
+- 「開始一局」按鈕不分手動、自動都做開始手勢解鎖；第一句等解鎖完成才播（盤點 I-4）
+- **情境接話不能使用 `KEEP_MIC_OPEN=false` 的備案**（自動模式每輪會在沒有手勢下重開麥克風）；手動試用專門測聽筒出聲與音量（盤點 I-5）
+- 整局申請 Wake Lock、回前景重新申請、結算時釋放（盤點 I-8）；開局預載 5 張圖，圖片載入完成或等 3 秒才開始那一輪（盤點 I-9）
+- 結算畫面播修正句語音時用 `onended` 串接，不與錄音並行（盤點 I-7）
 
-### E. 今日複習與畫面改版
-- `TodayReviewView` 改為：今天到期／過期句型清單（過期 > 7 天標示）＋「開始一局」「自動模式」；移除「句型＋組」待練卡、維持卡
-- 句型庫卡片、句型詳情：以活用度、間隔等級與下次複習日取代 10 段長條與 10×10 地圖；句型詳情顯示實戰句庫
-- 造句頁：取消「第 g 組第 i 句」，改成句庫清單＋造句輸入（檢查、語組、示範例句加入沿用）
-- 移除 `GroupSelectionView`、`GroupDetailView`、`MasteryMap`、`PatternPracticeSessionView` 的念出來練習入口（程式碼在最後一個 PR 清除）
-- 勳章、深度階段改用活用度（`getMasteredCount` → 新 `getUsageCount`）
+**對方說**
+- `sceneOpener`：**播目前這張圖時才產生下一張的開場句**（不在開局一次產 5 句，避免撞 Groq 每分鐘上限；盤點 P-8），並預先產生語音
+- 中間輪的 `nextPartnerLine`：先顯示文字與「對方在想…」；語音超過約 6 秒沒好 → 直接顯示文字，1 秒後開始錄音（盤點 I-3）
+- 防洩漏（盤點 P-6）：對方說依序用到某個到期句型的固定字 → 重產；重產後仍用到 → 把該句型從這次目標拿掉
+- 對方說只放那句話本身：沿用 PR #69 的去前綴、去 emoji、字數上限（英文 ≤ 20 字）
 
-### F. 舊功能連動
-- 複述 `saveRetell`：`correct` → `appliedCount +1`＋`applyReviewResult(correct)`；`incorrect` → `applyReviewResult(wrong)`；不再呼叫 `postponeMaintenance`
+**判定 `sceneTurn`**
+- **送給 AI 的句型先在後端篩選**（盤點 P-1 🔴）：到期與過期句型一定送；其他正在練習的句型，逐字稿要依序包含它的固定字才送；最多 15 個；句型以短編號（P1、P2…）送出、後端對回真正 id
+- 改用 `callQualityTextTimed`（截止約 15 秒）＋`validate` 跑完整整理函式（盤點 P-2）
+- **只判最後一句**，前面的對話只當上下文；前端送來的歷史限制輪數與字數，對方說只接受後端產生過的；逐字稿包在分隔標記、上限約 600 字（盤點 P-7）
+- 回傳每筆 `usedPatterns` 都要附 `evidence`（逐字稿原文片段）：後端檢查片段在逐字稿裡、且依序包含句型固定字，不符就丟掉（盤點 P-3 🔴）
+- 判 `wrong` 一定要附 `wrongType`（structure／meaning／timing），缺少或其他值一律降為 `better`（盤點 P-4 🔴）；提示詞逐項列出「不算用錯」的情況，並沿用 checkSentence「不要硬找問題、兩種說法同樣自然不算」
+- **辨識誤差**：後端一份易混淆字組（a／the、can／can't、of／have、's…）；修正句與 evidence 只差這些字時 `wrong` 降為 `better` 並附註「可能是辨識誤差」；新增「疑似辨識錯誤／沒有內容」判定，不判 wrong（盤點 P-5、I-6）
+- **轉文字時不把句型或提示句交給 Whisper 的 prompt**（PR #31 補字地雷；盤點 P-5）
+- 回傳記錄實際使用的模型（觀察是否落到付費；盤點 P-8）
+
+**時序**
+- 每輪 token＝`sessionId:圖:輪`；送出時就記下，晚到的判定只寫入與更新摘要，不改畫面、不推進（盤點 F-4）
+- 所有計時與回呼先核對 token；停止時清掉計時，錄音器先 `onstop=null` 再 `stop()`（盤點 F-5）
+- 看提示狀態以 turnId 為鍵、送出錄音時記下，並記錄看了哪個句型（`hintedPatternIds`），只有那個句型算 `hint`（盤點 F-6）
+- 開局把到期清單存快照（結算的「到期但沒用到」用快照）；下一張圖的對方說等上一張圖結束時再取到期清單（盤點 F-8）
+
+**寫入**
+- 同一輪用到的多個句型用**一個交易**更新（`tx.update` 只碰 `appliedCount`、`review`，不用 props 組整份文件寫回）；交易內找不到的句型（已被刪除）略過（盤點 F-10、D-6、S-9）
+- 用對、🟡、看提示都 `appliedCount +1`；`review` 依 `applyReviewResult`；同一 turnId 不重複套用
+- 結算畫面：每張圖的對話、用到的句型與判定、修正說法、語氣提醒、到期但沒用到；每句可「存進句庫」（存的期間鎖住按鈕；多句型時選一個）
+- **自動模式**：對方說完自動錄音、靜音送出、自動下一輪；停止條件比照自動練習，但「沒開口」不算連續沒聲音
+
+### E. 今日複習與畫面改版（④）
+- 今日複習改為：今天到期／過期句型清單（過期 > 7 天標示）＋「開始一局」「自動模式」；移除「句型＋組」待練卡、維持卡
+- 句型庫卡片、句型詳情、句型重點卡：以活用度、間隔等級與下次複習日取代「已精熟 N/100」、10 段長條、10×10 地圖；句型詳情顯示實戰句庫（`exampleSentences`＋`usages`）
+- 造句頁：取消「第 g 組第 i 句」，改成句庫清單＋造句輸入（檢查、語組、示範例句加入沿用）；新 id 上線
+- 勳章、深度階段、今日複習結算的「新勳章」一起改用活用度（同一批切換，避免 ①～③ 畫面互相矛盾；盤點 S-6）
+- 勳章「已取得保留」：新增 `badgeTiersEarned`（新欄位，不改寫舊資料），擁有者會在切換當下看到大量勳章一次出現（盤點 S-4，見「需要擁有者決定」）
+- 移除 `GroupSelectionView`、`GroupDetailView`、`MasteryMap`、念出來練習入口與死碼；鎖住被移除行為的測試改寫或刪除（清單見「問題盤點結果」S-7）
+
+### F. 舊功能連動（④，與畫面切換同一批）
+- 複述 `saveRetell`：改為交易內讀最新值；`correct` → `appliedCount +1`＋`applyReviewResult(correct)`；`incorrect` → `applyReviewResult(wrong)`；不再呼叫 `postponeMaintenance`
 - 重逢 `recordActiveSighting`：拿掉 `postponeMaintenance`，只記 `activeCount`
 - 維持複習：`initMaintenance`／`applyMaintenanceResult`／`postponeMaintenance` 不再被呼叫；`maintenance` 欄位保留不刪
+- ③～④ 之間舊維持卡仍會到期，與新排程並存（短期、已知）；④ 一起移除
 
-## 分批（每批一個 PR，各自走階段二）
+### G. AI 費用與呼叫鏈
+- 一局估算：文字 AI 約 20 次（sceneOpener 5＋sceneTurn ≤ 15）、轉文字 ≤ 15、語音 ≤ 20（盤點 S-1）
+- Groq 每日 token 扣掉集體萃取可用的 70% 後，約只夠 1～2 局；之後依序 Gemini 免費 → Gemma → 付費（是否允許落到付費，見「需要擁有者決定」）
+- 集體萃取執行中：情境接話照常，但萃取的「70% 規則」只算萃取自己的用量（盤點 S-2，見「需要擁有者決定」）
+- Cloud TTS（Chirp3-HD）免費額度用完直接計費、對方說每句不同快取用不上（盤點 S-3，見「需要擁有者決定」）
+
+## 分批（每批一個 PR，各自走階段二；已依盤點調整）
 | 批次 | 內容 | 上線後使用者看到 |
 |---|---|---|
-| ① 資料與規則 | A 的型別與讀取、B 純函式、活用度計算、勳章與階段改看活用度、複述與重逢連動（F） | 勳章與階段改看活用度；其他照舊 |
-| ② 情境庫 | C：情境清單、`scenes` 集合、`generate-scene-image`、教材情境、背景補產 | 背景開始累積情境圖（畫面上可先在個人頁看數量） |
-| ③ 情境接話 | D：`SceneDialogueView`、兩個新 task、寫入、結算、存進句庫、自動模式；從語言模型分頁進入 | 可以玩情境接話；舊今日複習仍在 |
-| ④ 今日複習與畫面改版 | E：今日複習改版、造句頁去分組、句型庫與詳情改版、移除舊練習與 10×10；清除死碼與舊測試 | 完整新版 |
-- ①～③ 期間舊今日複習照常運作；③ 存下的情境句子在子集合，不影響舊畫面；① 新造句子沒有 `groupIndex` 的影響要在 ① 處理（舊畫面略過或歸入顯示）
+| ① 資料與規則（畫面不變） | A 的新欄位型別與讀取、`getUsageCount`、`patternReview.ts` 純函式、`REVAMP_START` 虛擬到期日、交易寫入函式（`appliedCount`／`review`／turnId 去重）、刪除句型清 `usages` | 沒有變化 |
+| ② 情境庫 | C：情境清單、`scenes`、`generate-scene-image`、教材情境、背景補產 | 背景開始累積情境圖 |
+| ③ 情境接話 | D：共用錄音 hook、`SceneDialogueView`、`sceneOpener`／`sceneTurn`、寫入、結算、存進句庫、自動模式；從語言模型分頁進入 | 可以玩情境接話；舊今日複習、勳章仍照舊 |
+| ④ 今日複習與畫面改版 | E＋F：今日複習改版、造句頁去分組與新 id、句型庫與詳情改版、勳章與階段改看活用度（`badgeTiersEarned`）、複述與重逢連動、移除舊練習與 10×10、改寫或刪除舊測試；**`CLAUDE.md`、`AGENTS.md` 的設計決策更新（需擁有者授權）** | 完整新版 |
 
-## 驗收條件（每批細節在該批 PR 定稿）
-1. ① 活用度＝已檢查句數＋`appliedCount`；舊句型沒有新欄位時讀得到正確值（✅）
-2. ① `applyReviewResult` 依「間隔複習」規則與例子（✅）
-3. ① 勳章與階段門檻 10／40／100 改看活用度；已取得勳章不收回（✅）
-4. ① 複述用對 → 活用度 +1 並套用間隔規則；重逢只記錄（✅）
-5. ① 虛擬第一次到期日分散在 7 天內、同一句型結果固定（✅）
-6. ② 固定情境清單 ≥ 30、每個有 13 大類與產圖描述；產圖失敗不使用付費（✅）；👀 圖片不含文字、主題相符
-7. ③ `sceneTurn` 後端驗證：表外 patternId、表外 verdict 丟棄；不算用錯的類別不會判 wrong（✅ 提示詞測試＋後端整理測試）；👀 實際判定合理
-8. ③ 寫入交易：同一輪多個句型各自更新；晚到的判定不寫到錯的局（✅）
-9. ③ 同一張圖最多 3 輪、一局 5 張；8 秒內沒開口 → 該輪記「沒開口」不送評分（✅）
-10. ④ 今日複習只依句型 `review` 排程；舊 `mastery`／`maintenance` 不再被讀（✅ 原始碼檢查＋行為測試）
-11. 全部：既有資料不被改寫（✅ 測試確認寫入只碰新欄位與新集合）；`check.sh` 通過
-12. 👀 iPhone 實機：一局 5 張圖完整玩完、自動模式、看提示、存進句庫
+## 問題盤點結果（2026-12-26，5 個子代理）
+共 47 條，去重後 38 條，對照程式碼後全部成立或部分成立，已寫進上方做法。代號：D＝資料相容、P＝提示詞與後端、F＝前端時序、I＝iPhone、S＝費用安全回歸
+| 代號 | 嚴重度 | 問題 | 處理 |
+|---|---|---|---|
+| D-1／F-2 | 🔴 | 虛擬到期日沒有固定起算日，每天重算永遠不到期 | `REVAMP_START` 錨點（A） |
+| P-1 | 🔴 | 句型全送進 sceneTurn，30 個以上超過 Groq 上限 | 後端篩選＋短編號（D） |
+| P-3 | 🔴 | AI 回報用到句型但逐字稿沒有 → 偷偷拉長排程 | `evidence` 後端驗證（D） |
+| P-4 | 🔴 | 「不算用錯」只靠提示詞 | `wrongType` 必填，否則降為 better（D） |
+| F-1 | 🔴 | review 用舊值計算、重試重複套用 | 交易內讀最新＋turnId 去重（A、B） |
+| I-1 | 🔴 | 沿用 PR #60 再取樣，安靜房間自動模式每輪停 | 改用 PR #70 方案 B（D） |
+| I-2 | 🔴 | 8 秒時限被 5 秒開口等待截斷；沒開口兩輪整局停 | 參數化、起點 onended、不算連續停止（D） |
+| S-4 | 🔴 | 勳章即時算、沒存，「已取得保留」無法做到；切換時大量出現 | `badgeTiersEarned`，交擁有者（E） |
+| D-2 | 🟠 | `dueAt` 單位不清 | 時間戳＋雪梨日判斷（A） |
+| D-3／S-5 | 🟠 | ① 改 `getMasteredCount` 會讓維持複習大量啟動 | 新增 `getUsageCount`，舊的保留到 ④（A） |
+| D-4 | 🟠 | ① 改 id／groupIndex 會讓舊造句頁與解鎖壞掉 | 新 id 等 ④（A） |
+| D-5 | 🟠 | 第一次寫 review 的競態、首句定義 | 交易內判斷（A） |
+| D-6 | 🟠 | 刪句型留下 `usages` 孤兒；交易遇刪除整筆失敗 | 刪除時清、交易略過（A、D） |
+| D-7 | 🟠 | Firestore 規則不在 repo | 預覽網站實際寫入驗證（A） |
+| P-2 | 🟠 | 即時對話等待沒上限、JSON 截斷直接失敗 | `callQualityTextTimed`＋validate（D） |
+| P-5／I-6 | 🟠 | 辨識聽錯被判錯、雜音被當回答、Whisper prompt 補字 | 易混淆字組降級、沒內容判定、不給 Whisper 句型（D） |
+| P-6 | 🟠 | 對方說直接用了句型＝洩漏答案 | 固定字比對重產（D） |
+| P-7 | 🟠 | 多輪重複判同一句型、注入 | 只判最後一句、限制歷史（D） |
+| P-8／S-1 | 🟠 | Groq 每日額度約只夠 1～2 局，之後落到付費 | 逐張產生、篩選句型、記錄模型；付費與否交擁有者（D、G） |
+| F-3 | 🟠 | 跨日 today 沒更新 | 寫入當下取 now（B） |
+| F-4 | 🟠 | 晚到判定寫錯局／輪 | token＋sessionId 不用計數器（D） |
+| F-5 | 🟠 | 停止後回呼還在跑 | 核對 token、先拿掉 onstop（D） |
+| F-6 | 🟠 | 看提示狀態沒跟著輪次 | 以 turnId 為鍵、記句型（D） |
+| F-7 | 🟠 | 存進句庫重複按多存 | doc id＝turnId＋patternId、setDoc（A） |
+| I-3 | 🟠 | 下一句語音等待沒上限 | 先顯示文字、6 秒改文字（D） |
+| I-4 | 🟠 | 第一句無法自動播放 | 開始一局一律解鎖（D） |
+| I-5 | 🟠 | 聽筒出聲備案與自動模式不相容 | 寫明不可用、手動試用專測（D） |
+| S-2 | 🟠 | 萃取 70% 規則不算前景用量 | 交擁有者（G） |
+| S-6 | 🟠 | ① 改勳章會讓畫面互相矛盾 | 勳章與畫面同在 ④ 切換（E） |
+| S-7 | 🟠 | 測試：④ 要改或刪 `badges`、`uiCopyBadgesProfile`、`sessionHighlights`、`uiCopyMotion`、`patternMastery`、`groupMastery`、`autoReview*`（5）、`scoringNormalize` 維持段、`patterns` 解鎖段、`uiCopyLanguageReview`、`uiCopyLanguageLibrary` 部分段落 | 改文案測試需擁有者同意（PR #62 先例），列入 ④ |
+| S-8 | 🟠 | `CLAUDE.md`、`AGENTS.md` 寫著 10×10／1000，委員會會判違反設計 | 交擁有者授權更新（④ 前） |
+| S-9 | 🟠 | 新路徑權限、情境庫須每人一份、背景函式驗證 | 寫明（A、C） |
+| D-8 | 🟡 | 取消句數上限後接近 1MB | ④ 停止背景產生舊題目＋警示（A） |
+| D-9 | 🟡 | 勳章定義與 usages 重複計算 | usages 不計入（A） |
+| D-10 | 🟡 | ④ 後退回上一版的相容 | 新句子仍寫 mastery 0＋遠的 nextAvailableAt（A） |
+| F-8 | 🟡 | 結算清單用即時快照 | 開局快照（D） |
+| F-9 | 🟡 | ③ 期間新舊排程並存 | 只 update 新欄位；舊維持卡 ④ 移除（F） |
+| I-7／I-8／I-9／P-9／S-3 | 🟡 | 回音、Wake Lock、圖片預載、產圖額度與文字、TTS 計費 | 寫進 C、D、G |
+
+## 需要擁有者決定（草案，委員會後定稿）
+1. **AI 費用**：Groq 免費額度一天約只夠 1～2 局，之後會依序用 Gemini 免費、Gemma，最後落到**付費**。要允許落到付費嗎？或免費用完就提示「今天的免費額度用完」？建議：**免費用完就提示、不用付費**
+2. **語音費用**：對方說每句都不同，Cloud TTS 免費額度用完會直接計費。建議：**可以接受**（字數少），或先做每日上限
+3. **集體萃取同時進行**：萃取的 70% 規則只算它自己的用量。建議：萃取執行中照常，但前景呼叫遇到 429 就提示稍後再試，不另外改萃取
+4. **勳章**：改看活用度時，已檢查句數多的句型會一次冒出很多勳章；要記錄「已取得」才能保留。建議：新增記錄、接受切換當下一次出現
+5. **示範例句加入**算不算活用度 +1？建議：算（它也經過檢查、成為你的句子）
+6. **逐字稿保存**：接話紀錄永久保存你的逐字稿，目前沒有刪除方式。建議：先保存（日後做刪除功能）
+7. **CLAUDE.md、AGENTS.md** 的設計決策（每組 10 句、10 組、1000 解鎖）要在 ④ 前更新，這兩個檔案受保護，需要你在對話中明確授權
+8. 使用者用到「對方剛說過的句型」要不要照算？建議：照算（你聽懂並用對也是學到）
 
 ## 手動試用步驟
 （各批 PR 定稿）
@@ -152,3 +243,4 @@
 
 ## 進度紀錄
 - 2026-12-26：建立規劃文件（架構盤點由 Explore 子代理完成）
+- 2026-12-26：問題盤點 5 個子代理（38 條），全部寫進做法；分批改為「① 畫面不變 → ② 情境庫 → ③ 情境接話 → ④ 畫面、勳章、連動一起切換」
