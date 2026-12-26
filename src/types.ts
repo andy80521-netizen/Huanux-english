@@ -109,3 +109,23 @@ export interface PatternReview {
   lastResult?: 'correct' | 'hint' | 'wrong';
   appliedTurnIds?: string[];    // 最近套用過的輪次 id（同一輪不重複套用）
 }
+
+/** 情境接話的情境庫（語言模型改版 docs/plans/lm-revamp.md A、C）：artifacts/{appId}/users/{uid}/scenes/{sceneId} */
+export interface Scene {
+  id: string;
+  titleZh: string;
+  category: string;
+  settingZh: string;
+  settingEn: string;
+  source: 'catalog' | 'material';
+  materialId?: string;
+  imageUrl?: string;
+  imagePath?: string;
+  imageStatus: 'none' | 'generating' | 'done' | 'failed';
+  imageAttempts: number;
+  imageRequestedAt?: number;
+  imageLease?: string;        // 產圖租約：背景函式只在租約相符時寫回（防兩台裝置重複產）
+  imageRetryAfter?: number;   // 額度用完或暫時錯誤時，這個時間之後才再請求
+  createdAt: number;
+  lastUsedAt?: number;
+}

@@ -5,6 +5,10 @@ import { PatternExampleSentence } from '../types';
 const RETRY_AFTER_MS = 6 * 60 * 60 * 1000;
 const MAX_PER_REQUEST = 10;
 
+// 最近一次送出看圖題產圖的時間：情境圖補產會避開（練習看圖題優先，語言模型改版 C）
+let lastRequestAt = 0;
+export const lastPracticeImageRequestAt = () => lastRequestAt;
+
 function needsImage(s: PatternExampleSentence, now: number): boolean {
   const text = (s.text || '').trim();
   if (!s.checked || !text || text.length > 500 || s.imageUrl) return false;
@@ -35,6 +39,7 @@ export async function requestPracticeImages(patternId: string, sentenceIds: stri
 
     if (toRequest.length === 0) return;
 
+    lastRequestAt = Date.now();
     const idToken = await user.getIdToken();
     for (const item of toRequest) {
       fetch('/.netlify/functions/generate-practice-image', {

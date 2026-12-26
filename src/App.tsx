@@ -3,6 +3,7 @@ import {
   Trophy, User, Loader2, AlertCircle, BookOpen, Sparkles
 } from 'lucide-react';
 import { onAuthStateChanged, User as FirebaseUser } from 'firebase/auth';
+import { startSceneLibraryBackground } from './services/sceneLibrary';
 import { collection, doc, setDoc, onSnapshot, query, orderBy, deleteDoc, getDoc, waitForPendingWrites } from 'firebase/firestore';
 import { auth, db, appId } from './firebase';
 import { INITIAL_DATA, INITIAL_COURSES, VocabItem } from './constants';
@@ -97,6 +98,13 @@ const App: React.FC = () => {
     return () => unsubscribe(); 
   }, []);
   
+  // 語言模型改版 ②：登入後在背景累積情境庫與情境圖（畫面不變；docs/plans/lm-revamp.md C）
+  const sceneUid = user && !user.isAnonymous ? user.uid : null;
+  useEffect(() => {
+    if (!sceneUid) return;
+    return startSceneLibraryBackground(sceneUid);
+  }, [sceneUid]);
+
   useEffect(() => { vocabDataRef.current = vocabData; }, [vocabData]);
 
   // 3. 核心同步邏輯：監聽 Firestore 資料

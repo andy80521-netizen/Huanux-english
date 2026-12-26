@@ -11,6 +11,7 @@ import { PATTERN_CATEGORIES, isAcceptablePatternText, normalizeExtractedPatterns
 import { enforceCategoryRelations } from '../shared/patternRelation';
 import { normalizeCollocationText, normalizeCollocationResult, buildCollocationCheckAddon } from '../shared/collocationCheck';
 import { normalizeLearnerLevel } from '../shared/learnerLevel';
+import { buildMaterialScenesPrompt, normalizeMaterialScenes } from '../shared/sceneImage';
 import {
     buildCheckSentencePrompt,
     buildPracticeCuePrompt,
@@ -82,7 +83,8 @@ export default async (req: Request) => {
         'segmentMaterial',
         'reviewRetell',
         'reviewExtraction',
-        'analyzeSentence'
+        'analyzeSentence',
+        'materialScenes'
     ];
     if (!task || typeof task !== 'string' || !ALLOWED_TASKS.includes(task)) {
         return json(400, { error: '不支援的工作' });
@@ -299,6 +301,32 @@ export default async (req: Request) => {
             });
             // 類別不同、文字不同不可算重複（不完全信任 AI 的判斷）
             result = { results: enforceCategoryRelations(results, candidates, existing) };
+        } else if (task === 'materialScenes') {
+            // 語言模型改版 C：從最近的跟讀教材產生 1～2 個情境（docs/plans/lm-revamp.md）
+            const materials = payload?.materials;
+            const existingTitles = payload?.existingTitles;
+            if (
+                !Array.isArray(materials) || materials.length < 1 || materials.length > 3 ||
+                !materials.every((m: any) => m && typeof m.id === 'string' && m.id.length <= 100 && typeof m.title === 'string' && m.title.length <= 200 && typeof m.excerpt === 'string' && m.excerpt.length <= 2000) ||
+                !Array.isArray(existingTitles) || existingTitles.length > 300 || !existingTitles.every((t: any) => typeof t === 'string' && t.length <= 40)
+            ) {
+                return json(400, { error: '輸入格式不正確' });
+            }
+            const prompt = buildMaterialScenesPrompt(materials, existingTitles);
+            const ids = materials.map((m: any) => m.id);
+            let scenes: ReturnType<typeof normalizeMaterialScenes> = [];
+            // 產出的描述有文字類字或格式不合就丟掉；全部被丟掉時重產一次（盤點 P-9）
+            for (let attempt = 0; attempt < 2 && scenes.length === 0; attempt++) {
+                const response = await callGeminiFreeThenPaid(task, (ai, model) =>
+                    ai.models.generateContent({ model, contents: prompt, config: { temperature: 0.7, responseMimeType: 'application/json' } })
+                );
+                try {
+                    scenes = normalizeMaterialScenes(cleanAndParseJSON(response.text || ''), existingTitles, ids);
+                } catch {
+                    scenes = [];
+                }
+            }
+            result = { scenes };
         } else if (task === 'segmentMaterial') {
             const sentences = payload?.sentences;
             if (
