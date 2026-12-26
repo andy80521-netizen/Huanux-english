@@ -102,9 +102,8 @@ describe('前端接線（驗收 4）', () => {
     const geminiCall = g.slice(g.indexOf("callAiText<{ text: string; model?: string }>('transcribe'"));
     expect(geminiCall.slice(0, 120)).not.toContain('reference');
   });
-  it('影子跟讀與語言模型練習傳原句，複述不傳', () => {
+  it('影子跟讀傳原句，複述不傳（念出來練習已隨語言模型改版 ④ 移除）', () => {
     expect(read('src/components/ShadowingPracticeView.tsx')).toMatch(/transcribeRecordingDetailed\(file, \{ reference: /);
-    expect(read('src/components/PatternPracticeSessionView.tsx')).toMatch(/transcribeRecordingDetailed\(file, \{ reference: /);
     expect(read('src/components/RetellView.tsx')).not.toMatch(/reference:/);
   });
 });
@@ -145,10 +144,7 @@ describe('錯 1 個字以內算通過（驗收 5）', () => {
 });
 
 describe('畫面文案（驗收 6）', () => {
-  const v = read('src/components/PatternPracticeSessionView.tsx');
-  it('提示與結果文案', () => {
-    for (const w of ['說出你造的那句話，錯 1 個字以內算通過', '這句較短，要一字不差', '差 1 個字，算通過', '總分・一字不差']) expect(v).toContain(w);
-  });
+  // 念出來練習的提示與結果文案已隨語言模型改版 ④ 移除（擁有者 2026-12-26 同意，盤點 S-7）
   it('影子跟讀與練習的辨識標籤顯示「參考原句」', () => {
     expect(read('src/utils/transcriber.ts')).toContain('（參考原句）');
   });

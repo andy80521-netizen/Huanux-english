@@ -49,7 +49,7 @@ describe('① 轉錄模型名稱', () => {
     expect(read('netlify/functions/ai-text.ts')).toMatch(/result = \{ text: [^}]*model[^}]*\}/);
     expect(read('netlify/functions/transcribe-recording.ts')).toMatch(/model:\s*'whisper-1'/);
     expect(read('src/services/gemini.ts')).toContain('transcribeRecordingDetailed');
-    for (const f of ['src/components/ShadowingPracticeView.tsx', 'src/components/PatternPracticeSessionView.tsx']) {
+    for (const f of ['src/components/ShadowingPracticeView.tsx']) {   // 念出來練習已隨語言模型改版 ④ 移除
       const src = read(f);
       expect(src).toContain('transcribeRecordingDetailed');
       expect(src).toContain('語音辨識：');
@@ -57,8 +57,8 @@ describe('① 轉錄模型名稱', () => {
   });
 });
 
-describe('② 語言模型複習接上新的靜音判斷', () => {
-  const src = read('src/components/PatternPracticeSessionView.tsx');
+describe('② 情境接話錄音接上新的靜音判斷（念出來練習已隨語言模型改版 ④ 移除）', () => {
+  const src = read('src/utils/sceneRecorder.ts');
   it('使用 shouldStopForSilence，不再寫死 1500ms', () => {
     expect(src).toContain('shouldStopForSilence');
     expect(src).not.toMatch(/>\s*1500\b/);

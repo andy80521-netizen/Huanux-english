@@ -5,10 +5,9 @@ import { collection, query, onSnapshot } from 'firebase/firestore';
 import { Sparkles, User, Search, X, RotateCcw, Trash2, Check, Loader2, AlertCircle } from 'lucide-react';
 import Button from './ui/Button';
 import IconButton from './ui/IconButton';
-import { GroupSegments } from './ui/MasterySegments';
-import { groupMasteredCounts } from '../utils/groupMastery';
+import { UsageBar } from './ui/UsageBar';
 import { PatternFilterState } from './LanguageModelMode';
-import { getPatternStage } from '../utils/patternStage';
+import { getPatternStage, getUsageCount } from '../utils/patternStage';
 import ConfirmDialog from './ConfirmDialog';
 import { deletePatterns } from '../services/patternDelete';
 
@@ -499,7 +498,7 @@ export default function LanguageModelListView({ tabs, onPatternClick, filters, o
                                     {grouped[primaryCategory].map(pattern => {
                                         const all = pattern.exampleSentences || [];
                                         const createdCount = all.filter(s => s.checked).length;
-                                        const masteredCount = all.filter(s => s.checked && (s.mastery || 0) >= 1000).length;
+                                        const usage = getUsageCount(pattern);
                                         const isSelected = selectMode && selectedIds.has(pattern.id);
                                         const stage = getPatternStage(pattern);
 
@@ -513,8 +512,8 @@ export default function LanguageModelListView({ tabs, onPatternClick, filters, o
                                                     {trailing}
                                                 </span>
                                                 <span className="flex w-full flex-col gap-1.5">
-                                                    <GroupSegments counts={groupMasteredCounts(pattern.exampleSentences)} />
-                                                    <span className="text-xs text-muted tabular-nums">已造句 {createdCount}/100・已精熟 {masteredCount}/100</span>
+                                                    <UsageBar usage={usage} />
+                                                    <span className="text-xs text-muted tabular-nums">活用度 {usage}・句庫 {createdCount} 句</span>
                                                 </span>
                                                 <span className="flex flex-wrap items-center gap-1.5">
                                                     <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium ${stage.className}`}>{stage.label}</span>

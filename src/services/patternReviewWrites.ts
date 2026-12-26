@@ -3,6 +3,7 @@
 import { doc, runTransaction } from 'firebase/firestore';
 import { db, auth, appId } from '../firebase';
 import { computePatternResultUpdate, mergePatternResults, type PatternUseResult } from '../utils/patternReview';
+import { getUsageCount, nextBadgeTierEarned } from '../utils/patternStage';
 
 export interface PatternResultInput {
   patternId: string;
@@ -35,7 +36,9 @@ export async function recordPatternResults(
       const data = snap.data() as any;
       const update = computePatternResultUpdate({ ...data, id: r.patternId }, { result: r.result, turnId }, now, anchor);
       if (!update) return;
-      tx.update(r.ref, { appliedCount: update.appliedCount, review: update.review });
+      // 活用度跨過門檻 → 記錄勳章（只升不降；語言模型改版 ④）
+      const tier = nextBadgeTierEarned(data.badgeTierEarned, getUsageCount({ exampleSentences: data.exampleSentences, appliedCount: update.appliedCount }));
+      tx.update(r.ref, { appliedCount: update.appliedCount, review: update.review, ...(tier ? { badgeTierEarned: tier } : {}) });
       written.push(r.patternId);
     });
     return written;

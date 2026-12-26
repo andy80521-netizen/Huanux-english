@@ -61,7 +61,7 @@ export default function LanguageModelMode() {
     }
 
     if (activeTab === 'review') {
-        return <PageEnter animate={viewMounted} key="review"><TodayReviewView tabs={tabs} /></PageEnter>;
+        return <PageEnter animate={viewMounted} key="review"><TodayReviewView tabs={tabs} onStartDialogue={() => setActiveTab('dialogue')} onOpenPattern={(id) => { setSelectedPatternId(id); setCurrentView('detail'); }} /></PageEnter>;
     }
 
     return (

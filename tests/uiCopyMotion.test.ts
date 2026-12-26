@@ -15,19 +15,6 @@ const lmMode = read('src/components/LanguageModelMode.tsx');
 const materialList = read('src/components/MaterialListView.tsx');
 const lmList = read('src/components/LanguageModelListView.tsx');
 
-describe('文案', () => {
-  it('本組練習完成：新勳章、精熟句數、整組精熟', () => {
-    for (const w of ['新勳章', '這個句型已精熟 ', ' 10 句全部精熟', '本組練習完成', '返回今日複習']) expect(today).toContain(w);
-  });
-  it('解鎖文字不變', () => {
-    expect(practice).toContain('已解鎖第 ');
-    expect(practice).toContain(' 組！');
-  });
-  it('印章依實際門檻顯示，不寫死「熟練」', () => {
-    expect(today).toContain('sessionHighlights');
-    expect(today).toMatch(/newTier\.tier/);
-  });
-});
 
 describe('動畫定義', () => {
   for (const k of ['page-in', 'stamp', 'ripple', 'pop-in', 'unlock', 'burst']) {
@@ -57,19 +44,10 @@ describe('接線', () => {
       expect(src).toContain('has-[[data-card-link]:active]:scale-[0.985]');
     }
   });
-  it('今日複習卡片按下輕壓', () => {
-    expect(today).toContain('active:scale-[0.985]');
-  });
   it('勳章房：只播一次、數字跑動、逐列延遲有上限、減少動態不加延遲', () => {
     expect(badge).toMatch(/let \w+ = false/);
     expect(badge).toContain('countUpValue');
     expect(badge).toMatch(/Math\.min\([^)]*480\)/);
     expect(badge).toContain('prefersReducedMotion');
-  });
-  it('解鎖卡片有彈出、鎖環、金點動畫', () => {
-    for (const k of ['animate-pop-in', 'animate-unlock', 'animate-burst']) expect(practice).toContain(k);
-  });
-  it('印章卡有蓋章與漣漪動畫', () => {
-    for (const k of ['animate-stamp', 'animate-ripple']) expect(today).toContain(k);
   });
 });

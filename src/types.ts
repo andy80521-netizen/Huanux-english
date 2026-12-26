@@ -55,7 +55,7 @@ export interface PatternExampleSentence {
     suggestedRevisionScope?: 'whole' | 'partial';
     revisionNotes?: string[];   // 建議改法的中文說明（改了什麼、為什麼）
   };
-  groupIndex: number;           // 0-9，對應 10 組
+  groupIndex?: number;          // 0-9，對應 10 組（語言模型改版 ④ 起新句子不寫；舊句子保留）
   collocationId?: string;       // 造句時選用的語組（②，選填；舊資料沒有）
   collocationText?: string;     // 語組文字快照（語組被刪後仍看得到）
   mastery: number;              // 沿用現有 mastery 累加機制，達 1000 視為完成
