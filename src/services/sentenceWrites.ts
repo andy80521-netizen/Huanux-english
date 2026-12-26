@@ -23,6 +23,8 @@ export async function updatePatternSentences(
 
     const data = snap.data();
     const current: PatternExampleSentence[] = (data?.exampleSentences || []).map((s: PatternExampleSentence) => ({ ...s }));
+    // 呼叫端可能原地修改 current（例如 sentences.push），所以「修改前」要在 mutate 之前另存快照（Codex 審查 P1）
+    const before = current.map(s => ({ ...s }));
     const next = mutate(current);
 
     if (next === null) {
@@ -30,7 +32,7 @@ export async function updatePatternSentences(
     }
 
     // 語言模型改版：造完第一句（已檢查句數 0→1）且還沒有 review → 同一筆交易寫入「隔天到期」（docs/plans/lm-revamp.md A）
-    const firstReview = firstReviewIfNeeded(current, next, data?.review as PatternReview | undefined, Date.now());
+    const firstReview = firstReviewIfNeeded(before, next, data?.review as PatternReview | undefined, Date.now());
     if (firstReview) {
       tx.update(patternRef, { exampleSentences: next, review: firstReview });
     } else {

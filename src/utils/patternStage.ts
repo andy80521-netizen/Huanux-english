@@ -25,5 +25,6 @@ export function getPatternStage(pattern: Pick<LanguagePattern, 'exampleSentences
  */
 export function getUsageCount(pattern: Pick<LanguagePattern, 'exampleSentences'> & { appliedCount?: number }): number {
   const checked = (pattern.exampleSentences || []).filter(s => s.checked).length;
-  return checked + Math.max(0, Math.floor(pattern.appliedCount || 0));
+  const applied = Number(pattern.appliedCount);
+  return checked + (Number.isFinite(applied) ? Math.max(0, Math.floor(applied)) : 0);
 }

@@ -14,7 +14,8 @@ export type ReviewResult = 'correct' | 'hint' | 'wrong';
 /** 情境接話／複述的判定：better＝用對但有更好的說法（算通過） */
 export type PatternUseResult = 'correct' | 'better' | 'hint' | 'wrong';
 
-const clampLevel = (n: number) => Math.min(MAX_LEVEL, Math.max(0, Math.floor(Number.isFinite(n) ? n : 0)));
+const toCount = (x: unknown) => { const n = Number(x); return Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 0; };
+const clampLevel = (x: unknown) => Math.min(MAX_LEVEL, toCount(x));
 const withLevel = (review: PatternReview, level: number, now: number, result: ReviewResult): PatternReview => ({
   ...review,
   level,
@@ -93,11 +94,29 @@ export function computePatternResultUpdate(
   now: number,
   anchor: number,
 ): { appliedCount: number; review: PatternReview } | null {
-  const current = data.review ?? { level: 0, dueAt: legacyVirtualDueAt(data.id, anchor) };
+  const stored = data.review;
+  // 沒有排程、也沒有已檢查句子 → 不是正在練習的句型，不建立排程（呼叫端應先篩選）
+  if (!stored && checkedCount(data.exampleSentences) === 0) return null;
+  const dueAt = typeof stored?.dueAt === 'number' && Number.isFinite(stored.dueAt) ? stored.dueAt : legacyVirtualDueAt(data.id, anchor);
+  const current: PatternReview = stored
+    ? { ...stored, level: clampLevel(stored.level), dueAt, appliedTurnIds: Array.isArray(stored.appliedTurnIds) ? stored.appliedTurnIds : [] }
+    : { level: 0, dueAt };
   if (current.appliedTurnIds?.includes(input.turnId)) return null;
   const reviewResult: ReviewResult = input.result === 'wrong' ? 'wrong' : input.result === 'hint' ? 'hint' : 'correct';
   const next = applyReviewResult(current, reviewResult, now);
   const turnIds = [...(current.appliedTurnIds || []), input.turnId].slice(-MAX_APPLIED_TURN_IDS);
-  const applied = Math.max(0, Math.floor(data.appliedCount || 0)) + (input.result === 'wrong' ? 0 : 1);
+  const applied = toCount(data.appliedCount) + (input.result === 'wrong' ? 0 : 1);
   return { appliedCount: applied, review: { ...next, appliedTurnIds: turnIds } };
 }
+
+/** 同一輪同一句型出現多次時合併成一筆：wrong ＞ hint ＞ better ＞ correct（看過提示就不算直接用對） */
+const RESULT_PRIORITY: Record<PatternUseResult, number> = { wrong: 3, hint: 2, better: 1, correct: 0 };
+export function mergePatternResults<T extends { patternId: string; result: PatternUseResult }>(results: T[]): T[] {
+  const byId = new Map<string, T>();
+  for (const r of results) {
+    const prev = byId.get(r.patternId);
+    if (!prev || RESULT_PRIORITY[r.result] > RESULT_PRIORITY[prev.result]) byId.set(r.patternId, r);
+  }
+  return [...byId.values()];
+}
+

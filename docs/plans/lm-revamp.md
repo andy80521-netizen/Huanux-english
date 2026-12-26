@@ -88,7 +88,7 @@
 - `REVIEW_INTERVALS = [2, 4, 8, 30, 90, 180]`
 - `applyReviewResult(review, result, now)`（`now` 在**寫入當下**取得並傳進交易，不用畫面記住的日期；盤點 F-3）：
   - 到期且用對 → `level = min(level+1, 5)`，`dueAt = now + INTERVALS[level]` 天
-  - 看提示後用對 → `level` 不變，`dueAt = now + INTERVALS[level]` 天
+  - 到期後看提示才用對 → `level` 不變，`dueAt = now + INTERVALS[level]` 天（未到期看提示 → 跟未到期用對一樣，review 不變；第 ① 批審查釐清）
   - 用錯（不論是否到期）→ `level = max(level-2, 0)`，`dueAt = now + INTERVALS[level]` 天（擁有者確認：未到期也退）
   - 說明：第一次到期是「造完第一句的隔天」，用對直接到 4 天；2 天（level 0）只會出現在用錯退回之後
   - 未到期但用對 → **`review` 不變**（只加活用度；DeepSeek：推延 dueAt 會變成「提早練反而延後複習」）
@@ -183,6 +183,8 @@
 - Cloud TTS（Chirp3-HD）免費額度用完直接計費、對方說每句不同快取用不上（盤點 S-3，見「需要擁有者決定」）
 
 ## 分批（每批一個 PR，各自走階段二；已依盤點調整）
+
+> 第 ③ 批待辦（第 ① 批審查留下）：① 上線後、③ 上線前造第一句的句型，`review.dueAt` 早於 `REVAMP_START` → ③ 讀取時取 `max(dueAt, legacyVirtualDueAt)`，避免集中顯示成過期；③／④ 呼叫 `recordPatternResults` 前只送正在練習的句型
 | 批次 | 內容 | 上線後使用者看到 |
 |---|---|---|
 | ① 資料與規則（畫面不變） | A 的新欄位型別與讀取、`getUsageCount`、`patternReview.ts` 純函式、`REVAMP_START` 虛擬到期日、交易寫入函式（`appliedCount`／`review`／turnId 去重）、刪除句型清 `usages` | 沒有變化 |
@@ -321,6 +323,7 @@
 - 2026-12-26：擁有者核准需求（見上方「已確認的需求」）並同意開規劃；PR #69 暫停併入
 
 ## 進度紀錄
+- 2026-12-26：第 ① 批審查第 1 輪：Codex 1 條（呼叫端原地修改陣列，首句 review 永遠寫不進去）→ 已修正並補實際執行交易的測試 `tests/lmRevampBatch1Tx.test.ts`；Gemini 無問題；子代理 3 個：🟠 2 條（Firestore 規則不在 repo：usages 讀取被拒會擋住刪除 → 改成失敗只警告；造第一句多寫 review 欄位若被規則擋 → 列入手動試用必測）、🟡 7 條（同輪重複句型合併、NaN、dueAt／level 異常、沒在練習的句型不建排程 → 已修正；看提示寫法 → 已釐清；①～③ 之間造的句型在 ③ 上線時集中過期、③ 呼叫端只送正在練習的句型 → 留給第 ③ 批處理）
 - 2026-12-26：第 ① 批驗收測試 commit `d22e680`（修改前失敗：找不到 patternReview）；實作完成，check.sh 通過（84 個檔案、1598 個測試）。下一步：正式審查
 - 2026-12-26：建立規劃文件（架構盤點由 Explore 子代理完成）
 - 2026-12-26：擁有者核准規劃（11 項全部照建議）；更新 CLAUDE.md、AGENTS.md 設計決策（擁有者授權）；本 PR 接著實作第 ① 批

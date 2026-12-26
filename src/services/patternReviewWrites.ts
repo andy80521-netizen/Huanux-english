@@ -2,7 +2,7 @@
 // 同一輪用到的多個句型用一個交易更新；只碰 appliedCount、review 兩個欄位；找不到的句型（已刪除）略過
 import { doc, runTransaction } from 'firebase/firestore';
 import { db, auth, appId } from '../firebase';
-import { computePatternResultUpdate, type PatternUseResult } from '../utils/patternReview';
+import { computePatternResultUpdate, mergePatternResults, type PatternUseResult } from '../utils/patternReview';
 
 export interface PatternResultInput {
   patternId: string;
@@ -22,7 +22,8 @@ export async function recordPatternResults(
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error('請先登入');
   if (results.length === 0) return [];
-  const refs = results.map(r => ({ ...r, ref: doc(db, `artifacts/${appId}/users/${uid}/languagePatterns/${r.patternId}`) }));
+  // 同一句型出現多次 → 先合併（否則後一筆 update 會蓋掉前一筆）
+  const refs = mergePatternResults(results).map(r => ({ ...r, ref: doc(db, `artifacts/${appId}/users/${uid}/languagePatterns/${r.patternId}`) }));
 
   return await runTransaction(db, async (tx) => {
     // 交易內先全部讀完再寫（Firestore 規定）

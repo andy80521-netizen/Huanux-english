@@ -9,8 +9,13 @@ export async function deletePattern(patternId: string): Promise<void> {
   const sightingsSnap = await getDocs(collection(db, `${base}/${patternId}/sightings`));
   await Promise.all(sightingsSnap.docs.map(d => deleteDoc(d.ref)));
   // 語言模型改版：情境接話存下的句子（實戰句庫）子集合
-  const usagesSnap = await getDocs(collection(db, `${base}/${patternId}/usages`));
-  await Promise.all(usagesSnap.docs.map(d => deleteDoc(d.ref)));
+  // 第 ② 批起才會寫入；Firestore 規則不在 repo，讀取被拒時不可擋住原本的刪除句型（審查子代理 🟠）
+  try {
+    const usagesSnap = await getDocs(collection(db, `${base}/${patternId}/usages`));
+    await Promise.all(usagesSnap.docs.map(d => deleteDoc(d.ref)));
+  } catch (e) {
+    console.warn('刪除 usages 子集合失敗，略過', e);
+  }
   await deleteDoc(doc(db, base, patternId));
 }
 

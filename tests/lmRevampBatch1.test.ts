@@ -177,3 +177,33 @@ describe('驗收 6：刪除句型一併刪 usages', () => {
     expect(src).toMatch(/\/usages`/);
   });
 });
+
+
+// ── 審查後補充（第 1 輪）──
+import { mergePatternResults } from '../src/utils/patternReview';
+
+describe('審查補充：異常資料與同輪重複', () => {
+  it('appliedCount 非數字 → 當 0，不寫 NaN', () => {
+    expect(getUsageCount({ exampleSentences: [sent()], appliedCount: 'abc' as any })).toBe(1);
+    const u = computePatternResultUpdate({ id: 'a', exampleSentences: [sent()], appliedCount: {} as any, review: { level: 0, dueAt: NOW } }, { result: 'correct', turnId: 't' }, NOW, NOW)!;
+    expect(u.appliedCount).toBe(1);
+  });
+  it('review.dueAt 不是數字 → 退回虛擬到期日；level 字串可轉換', () => {
+    const u = computePatternResultUpdate({ id: 'a', exampleSentences: [sent()], review: { level: '2' as any, dueAt: 'x' as any } }, { result: 'wrong', turnId: 't' }, NOW, NOW)!;
+    expect(u.review.level).toBe(0);
+    expect(Number.isFinite(u.review.dueAt)).toBe(true);
+  });
+  it('沒有已檢查句子也沒有 review → 不建立排程', () => {
+    expect(computePatternResultUpdate({ id: 'a', exampleSentences: [] }, { result: 'correct', turnId: 't' }, NOW, NOW)).toBeNull();
+  });
+  it('同一句型同輪多筆 → 合併，wrong ＞ hint ＞ better ＞ correct', () => {
+    const m = mergePatternResults([
+      { patternId: 'a', result: 'correct' as const }, { patternId: 'a', result: 'hint' as const },
+      { patternId: 'b', result: 'better' as const }, { patternId: 'b', result: 'wrong' as const },
+    ]);
+    expect(m).toEqual([{ patternId: 'a', result: 'hint' }, { patternId: 'b', result: 'wrong' }]);
+  });
+  it('刪除句型：usages 讀取失敗不擋住刪除', () => {
+    expect(read('src/services/patternDelete.ts')).toMatch(/catch \(e\)/);
+  });
+});
