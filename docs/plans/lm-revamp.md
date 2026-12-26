@@ -123,10 +123,12 @@
 
 **判定 `sceneTurn`**
 - **固定字比對**（DeepSeek：三個機制共同依賴，需先定義；純函式 `patternTokens`／`matchPattern`，放 `netlify/shared/`，前後端共用並測試）
-  - 句型文字轉小寫、去標點、展開縮寫；**佔位詞清單**整段視為可替換：方括號 `[...]`、`sb`、`sth`、`someone`、`something`、`sb's`、`one's`、`V`、`V-ing`、`+ V`、`…`／`...`，以及句尾 `to do`／`doing` 的 `do`／`doing`（沿用萃取提示詞的佔位慣例 `prompts.ts`；退回判斷 N1 🔴）；其餘字為「固定字」
+  - 句型文字轉小寫、去標點、展開縮寫；**佔位詞清單**整段視為可替換：方括號 `[...]`、`sb`、`sth`、`someone`、`something`、`sb's`、`one's`、`V`、`V-ing`、`+ V`、`…`／`...`，以及**動詞位置**的 `do`／`doing`：緊接在 `to`、`sb`／`sth`／`someone`／`something` 之後，或後面接 `sth`／句尾（涵蓋 make sb do sth、look forward to doing sth；句首的 do you mind 不受影響）（沿用萃取提示詞的佔位慣例 `prompts.ts`；退回判斷 N1 🔴、第 2 輪 🟠）；其餘字為「固定字」
+  - 縮寫 `'s` 同時試 is 與 has（it's been 對得到 it has been）
   - be／have／do 的各種形式（am／is／are／was／were／'m／'s／'re／has／had／did…）視為同一個字；其他動詞允許 -s／-ed／-ing 變化，並內建**不規則動詞表**（break／broke／broken、run／ran、catch／caught…）
   - 「實詞」＝固定字中排除功能字（to、that、the、a、of、in、on、at、for、be／have／do 各形式…）
   - 結果分三種：`full`（固定字依序全部出現）、`partial`（實詞出現一半以上，含缺字或順序調換）、`none`；**實詞少於 3 個的句型沒有 `partial`**（so … that、used to 這類短句型只認 `full`，避免句子裡有 that／to 就被當候選；退回判斷 N2）
+    - 已知取捨：短句型漏掉功能字（例 be used to 說成 I used to driving）會判不出結構錯，只是漏判、不會誤判；I use to 這類仍是 `full`、可判 wrong
   - **諺語另一條通過路**（Codex 第 2 輪、退回判斷 N1）：諺語實詞出現 ≥ 60%（涵蓋常見變體如 gets 代 catches、只說前半句）→ 記為 `proverb`，可走 `correct`／`better` 路徑
 - **判定候選與出題目標分開**（Codex 🟠）：
   - **出題目標**（給 `sceneOpener` 製造時機）：到期句型依「過期天數多 → 到期日早」排序取前 3 個
@@ -270,7 +272,7 @@
 8. 產圖失敗分類：額度用完隔天恢復補產、不計入永久失敗；內容錯誤 3 次才標 failed；產生中不重複請求（✅）
 9. 👀 圖片不含文字、主題相符；看圖題產圖不受影響
 **③ 情境接話**
-10. `matchPattern`：方括號與 sb／sth／V／to do 佔位、be／have／do 變化、不規則動詞（broke the ice）、-s／-ed／-ing、缺字與調換為 partial、實詞 < 3 只認 full、諺語變體與前半句為 proverb（✅）
+10. `matchPattern`：方括號與 sb／sth／V 佔位、動詞位置的 do／doing（make sb do sth、look forward to doing sth；do you mind 的 do 是固定字）、's 試 is 與 has、be／have／do 變化、不規則動詞（broke the ice）、-s／-ed／-ing、缺字與調換為 partial、實詞 < 3 只認 full、諺語變體與前半句為 proverb（✅）
 11. 判定候選：full → partial → 出題目標 → 其他到期，最多 15 個；16 個以上到期句型時使用非到期句型仍判得到（✅）
 12. `sceneTurn` 整理：表外 patternId、表外 verdict、evidence 不在逐字稿或比對不符 → 丟掉；漏固定字或調換的結構錯能判 wrong；wrong 缺 wrongType 或只差易混淆字 → 降為 better 後須 full 才保留；'m／'s 不降級（✅）
 13. 對方說防洩漏：用到到期句型固定字 → 重產，仍用到 → 移出目標（✅）
@@ -308,6 +310,7 @@
 
 ## 進度紀錄
 - 2026-12-26：建立規劃文件（架構盤點由 Explore 子代理完成）
+- 2026-12-26：退回判斷第 2 輪：N1～N6、S-7 已處理；新增 1 條 🟠（非句尾的 do／doing 佔位）＋2 條 🟡（短句型漏判取捨、's 兩義），已修正
 - 2026-12-26：退回判斷第 1 輪：N1 🔴（佔位詞、不規則動詞、諺語）、N2～N6 🟠、S-7 決定清單 → 全部修正；補回驗收條件段落（前一次改寫時誤刪）；Codex 第 2 輪 1 條 🟠（諺語變體）併入 N1 處理
 - 2026-12-26：開草稿 PR #71；委員會第一輪（Gemini、DeepSeek）＋Codex 4 條 🟠，全部整合
 - 2026-12-26：問題盤點 5 個子代理（38 條），全部寫進做法；分批改為「① 畫面不變 → ② 情境庫 → ③ 情境接話 → ④ 畫面、勳章、連動一起切換」
