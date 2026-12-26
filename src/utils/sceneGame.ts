@@ -171,6 +171,9 @@ export function createSceneGame(deps: SceneGameDeps) {
   };
 
   const fail = (message: string) => {
+    // 這一輪還沒送出判定（對方說、等開口、錄音、轉文字或判定失敗）→ 重播這一輪；載入中 → 重新載入這張圖
+    resumeIntent = view.phase === 'loading' || !current.partnerEn ? { kind: 'image' } : { kind: 'turn' };
+    pauseAfterJudge = null;
     clearTimers();
     deps.cancelListen();
     deps.stopPlay();
@@ -354,21 +357,33 @@ export function createSceneGame(deps: SceneGameDeps) {
     });
     history = [...histNow, { role: 'partner' as const, text: partnerNow.partnerEn, sig: partnerNow.sig }, { role: 'user' as const, text: (transcript || '…').slice(0, 300) }].slice(-6);
     const hasNext = !isLast && res.nextPartnerEn && res.nextSig;
-    emit({ phase: 'feedback', thinking: false });
-    const advance = () => {
+    const advance = (gg: number) => {
+      if (gg !== gen) return;
       if (hasNext) {
         current = { partnerEn: res.nextPartnerEn!, partnerZh: res.nextPartnerZh || '', sig: res.nextSig!, lineType: res.nextLineType || 'statement' };
         emit({ turnIndex: view.turnIndex + 1 });
-        playPartner(g);
+        playPartner(gg);
       } else {
-        finishImage(g);
+        finishImage(gg);
       }
     };
     pendingAdvance = advance;
-    if (view.auto) later(g, () => { pendingAdvance = null; advance(); }, AUTO_FEEDBACK_MS);
+    if (pauseAfterJudge) {
+      // 判定中被暫停：判定照常完成，停在回饋；繼續時走原本的下一步（不以同一個 turnId 重答；Codex 🔴）
+      const msg = pauseAfterJudge;
+      pauseAfterJudge = null;
+      resumeIntent = { kind: 'advance' };
+      emit({ phase: 'paused', notice: msg, thinking: false });
+      return;
+    }
+    emit({ phase: 'feedback', thinking: false });
+    if (view.auto) later(g, () => { const fn = pendingAdvance; pendingAdvance = null; fn?.(g); }, AUTO_FEEDBACK_MS);
   };
 
-  let pendingAdvance: (() => void) | null = null;
+  let pendingAdvance: ((g: number) => void) | null = null;
+  /** 暫停後按「繼續」要做什麼：重播這一輪／重新載入這張圖／走判定後的下一步 */
+  let resumeIntent: { kind: 'turn' } | { kind: 'image' } | { kind: 'advance' } = { kind: 'turn' };
+  let pauseAfterJudge: string | null = null;
 
   const finishImage = (g: number) => {
     if (g !== gen) return;
@@ -381,14 +396,15 @@ export function createSceneGame(deps: SceneGameDeps) {
     }
     requestOpener(next);   // 沒開口、或 AI 沒給下一句而提早結束這張圖時
     if (view.phase !== 'feedback') emit({ phase: 'feedback' });
-    const go = () => { pendingAdvance = null; void beginImage(g, next); };
+    const go = (gg: number) => { if (gg === gen) void beginImage(gg, next); };
     pendingAdvance = go;
-    if (view.auto) later(g, go, AUTO_FEEDBACK_MS);
+    if (view.auto) later(g, () => { const fn = pendingAdvance; pendingAdvance = null; fn?.(g); }, AUTO_FEEDBACK_MS);
   };
 
   const beginImage = async (g: number, i: number) => {
     if (g !== gen) return;
     history = [];
+    current = { partnerEn: '', partnerZh: '', sig: '', lineType: 'statement' };   // 新的一張圖：不留上一張的句子（暫停後繼續時重新載入這張；Codex 🟠）
     imageTargets = targetsFor();
     emit({ phase: 'loading', imageIndex: i, turnIndex: 0, scene: images[i].scene, textOnly: images[i].textOnly, thinking: true,
       targets: imageTargets.map(p => ({ id: p.id, text: p.text, meaningZh: p.meaningZh })), hinted: [] });
@@ -397,9 +413,9 @@ export function createSceneGame(deps: SceneGameDeps) {
     try {
       res = await openers.get(i)!;
     } catch (err: any) {
+      if (g !== gen) return;   // 舊的請求失敗：不可改動目前這一局（Codex 🟠）
       openers.delete(i);
-      current = { partnerEn: '', partnerZh: '', sig: '', lineType: 'statement' };   // 繼續時重新產生這張圖的開場句（不播上一張的舊句子）
-      if (g === gen) fail(err?.message || '對方說產生失敗，按「繼續」再試一次');
+      fail(err?.message || '對方說產生失敗，按「繼續」再試一次');
       return;
     }
     if (g !== gen || !res) return;
@@ -464,7 +480,7 @@ export function createSceneGame(deps: SceneGameDeps) {
       clearTimers();
       const fn = pendingAdvance;
       pendingAdvance = null;
-      fn();
+      fn(gen);
     },
 
     /** 暫停後繼續：從這一輪的對方說重新開始 */
@@ -474,8 +490,15 @@ export function createSceneGame(deps: SceneGameDeps) {
       firstListen = true;
       const g = gen;
       emit({ notice: undefined });
-      if (current.partnerEn && images[view.imageIndex]) playPartner(g);
-      else void beginImage(g, view.imageIndex);
+      if (resumeIntent.kind === 'advance' && pendingAdvance) {
+        const fn = pendingAdvance;
+        pendingAdvance = null;
+        fn(g);
+      } else if (resumeIntent.kind === 'turn' && current.partnerEn && images[view.imageIndex]) {
+        playPartner(g);
+      } else {
+        void beginImage(g, view.imageIndex);
+      }
     },
 
     setAuto(auto: boolean) { emit({ auto }); },
@@ -485,6 +508,7 @@ export function createSceneGame(deps: SceneGameDeps) {
       gen++;
       clearTimers();
       pendingAdvance = null;
+      pauseAfterJudge = null;
       deps.cancelListen();
       deps.stopPlay();
       emit({ phase: view.turns.length ? 'summary' : 'stopped', thinking: false, dueNotUsed: computeDueNotUsed() });
@@ -494,6 +518,20 @@ export function createSceneGame(deps: SceneGameDeps) {
     /** 暫停（切到背景、來電）：停止錄音與播放，回來按「繼續」從這一輪的對方說重新開始 */
     pause(message = '已暫停，按「繼續」接著玩') {
       if (!['partner', 'ready', 'listening', 'judging', 'feedback', 'loading'].includes(view.phase)) return;
+      if (view.phase === 'judging') {
+        // 已送出判定：不中斷，判定回來後停在暫停（保留原輪次）
+        pauseAfterJudge = message;
+        return;
+      }
+      if (view.phase === 'feedback') {
+        // 回饋階段：保留下一步，繼續時接著走
+        gen++;
+        clearTimers();
+        deps.stopPlay();
+        resumeIntent = { kind: 'advance' };
+        emit({ phase: 'paused', notice: message, thinking: false });
+        return;
+      }
       gen++;
       pendingAdvance = null;
       fail(message);

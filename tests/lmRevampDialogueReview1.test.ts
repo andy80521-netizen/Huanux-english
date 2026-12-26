@@ -194,3 +194,70 @@ describe('寫入、存句庫、再聽一次、結算', () => {
     expect(s.game.getView().dueNotUsed).toEqual([]);
   });
 });
+
+describe('審查第 2 輪補充（Codex）', () => {
+  it('回饋階段暫停 → 繼續時走原本的下一步，不重答同一輪', async () => {
+    const s = setup();
+    await audioDone(s);
+    s.listens[0].d.resolve({ kind: 'audio', blob: new Blob(['x']) });
+    await flush();
+    s.judges[0].d.resolve(judgeOk());
+    await flush();
+    expect(s.game.getView().phase).toBe('feedback');
+    s.game.pause();
+    s.game.resume();
+    await flush();
+    expect(s.game.getView().turnIndex).toBe(1);
+    expect(s.listens[1].req.turnId).not.toBe(s.listens[0].req.turnId);
+  });
+  it('判定中暫停 → 判定照常完成並停在暫停，繼續時走下一步', async () => {
+    const s = setup();
+    await audioDone(s);
+    s.listens[0].d.resolve({ kind: 'audio', blob: new Blob(['x']) });
+    await flush();
+    s.game.pause();
+    s.judges[0].d.resolve(judgeOk());
+    await flush();
+    expect(s.game.getView().phase).toBe('paused');
+    expect(s.game.getView().turns[0].used).toHaveLength(1);
+    s.game.resume();
+    await flush();
+    expect(s.game.getView().turnIndex).toBe(1);
+  });
+  it('上一局的開場句晚到失敗：不影響新的一局', async () => {
+    let rejectOld!: (e: any) => void;
+    const opener = vi.fn()
+      .mockImplementationOnce(() => new Promise((_, rej) => { rejectOld = rej; }))
+      .mockResolvedValue({ partnerEn: 'Fresh', partnerZh: '', lineType: 'statement', sig: 'b', removedTargets: [] });
+    const s = setup({ over: { opener } });
+    void s.game.start(true);
+    await flush();
+    s.game.stop();
+    await s.game.start(true);
+    await flush();
+    rejectOld(new Error('late'));
+    await flush();
+    expect(s.game.getView().partnerEn).toBe('Fresh');
+    expect(s.game.getView().phase).not.toBe('paused');
+  });
+  it('載入下一張圖時暫停 → 繼續時載入這張圖，不播上一張的句子', async () => {
+    let second!: (v: any) => void;
+    const opener = vi.fn()
+      .mockResolvedValueOnce({ partnerEn: 'First image line', partnerZh: '', lineType: 'statement', sig: 'a', removedTargets: [] })
+      .mockImplementationOnce(() => new Promise(r => { second = r; }))
+      .mockResolvedValue({ partnerEn: 'Second image line', partnerZh: '', lineType: 'statement', sig: 'c', removedTargets: [] });
+    const s = setup({ over: { opener } });
+    await audioDone(s);
+    s.listens[0].d.resolve({ kind: 'silent' });
+    await flush();
+    s.runTimers();                      // 進第 2 張（載入中）
+    await flush();
+    expect(s.game.getView().phase).toBe('loading');
+    s.game.pause();
+    second({ partnerEn: 'Second image line', partnerZh: '', lineType: 'statement', sig: 'c', removedTargets: [] });
+    s.game.resume();
+    await flush();
+    expect(s.game.getView().imageIndex).toBe(1);
+    expect(s.game.getView().partnerEn).toBe('Second image line');
+  });
+});
