@@ -77,9 +77,9 @@
 - **對方說快取**：`scenes/{sceneId}/openers/{hash}`
 - **接話紀錄**：`sceneSessions/{sessionId}`（sessionId＝`Date.now()`＋亂數，不用模組計數器；盤點 F-4）：每輪的對方說、逐字稿、判定、修正、看提示的句型、存到哪個句型（`savedTo`）
   - 逐字稿永久保存、目前沒有刪除方式（🟡，見「需要擁有者決定」）
-- **`review` 何時建立**（DeepSeek 釐清）：①造完第一句（交易內已檢查句數 0→1 且沒有 `review`）→ 寫入 `{ level: 0, dueAt: 隔天 }`；②舊句型（改版前已有句子、沒有 `review`）→ 讀取時用虛擬到期日，第一次被判定時才寫入
+- **`review` 何時建立**（DeepSeek 釐清）：①造完第一句（交易內已檢查句數 0→1 且沒有 `review`）→ 寫入 `{ level: 0, dueAt: 隔天 }`，**在 ① 就掛到 `updatePatternSentences`**（舊造句頁共用，`LanguageModelPracticeView` 兩處呼叫）：mutate 回傳新句子陣列時，同一筆交易判斷並寫入 `review`（退回判斷 N5）；②舊句型（改版前已有句子、沒有 `review`）→ 讀取時用虛擬到期日，第一次被判定時才寫入
 - **第一次到期日**：
-  - 常數 `REVAMP_START`（改版 ③ 上線的雪梨日）為錨點：舊句型虛擬到期日＝`REVAMP_START + hash(patternId) % 7 + 1` 天，讀取時計算、結果固定（盤點 D-1、F-2）
+  - 常數 `REVAMP_START`（改版 ③ 上線的雪梨日，**在 ③ 的 PR 定值**；① 只提供以參數傳入錨點的純函式）為錨點：舊句型虛擬到期日＝`REVAMP_START + hash(patternId) % 7 + 1` 天，讀取時計算、結果固定（盤點 D-1、F-2）
   - 第一次被判定時才在交易內寫入 `review`
   - 「造完第一句隔天到期」的定義：交易內已檢查句數由 0 變 1 **且** `review` 不存在；已有句子的舊句型新造一句不會蓋掉虛擬日（盤點 D-5）
 - **Firestore 規則不在 repo**：新路徑（`scenes`、`openers`、`sceneSessions`、`usages`）要在預覽網站實際寫入驗證（盤點 D-7、S-9）
@@ -89,7 +89,8 @@
 - `applyReviewResult(review, result, now)`（`now` 在**寫入當下**取得並傳進交易，不用畫面記住的日期；盤點 F-3）：
   - 到期且用對 → `level = min(level+1, 5)`，`dueAt = now + INTERVALS[level]` 天
   - 看提示後用對 → `level` 不變，`dueAt = now + INTERVALS[level]` 天
-  - 用錯（不論是否到期）→ `level = max(level-2, 0)`，`dueAt = now + INTERVALS[level]` 天
+  - 用錯（不論是否到期）→ `level = max(level-2, 0)`，`dueAt = now + INTERVALS[level]` 天（「未到期也退」需擁有者確認，見「需要擁有者決定」第 9 項）
+  - 說明：第一次到期是「造完第一句的隔天」，用對直接到 4 天；2 天（level 0）只會出現在用錯退回之後
   - 未到期但用對 → **`review` 不變**（只加活用度；DeepSeek：推延 dueAt 會變成「提早練反而延後複習」）
 - 例：第一次到期日用對 → 4 天後 → 8 → 30 → 90 → 180；在 30 天那級用錯 → 4 天後（與擁有者核准的例子一致）
 - `isOverdue`：以雪梨日差計算（> 7 天）
@@ -122,10 +123,11 @@
 
 **判定 `sceneTurn`**
 - **固定字比對**（DeepSeek：三個機制共同依賴，需先定義；純函式 `patternTokens`／`matchPattern`，放 `netlify/shared/`，前後端共用並測試）
-  - 句型文字轉小寫、去標點、展開縮寫；方括號 `[...]` 整段視為可替換；其餘字為「固定字」
-  - be／have／do 的各種形式（am／is／are／was／were／'m／'s／'re／has／had／did…）視為同一個字；其他動詞允許 -s／-ed／-ing 變化
-  - 結果分三種：`full`（固定字依序全部出現）、`partial`（出現一半以上的固定字，含缺字或順序調換）、`none`
-  - 諺語：常見變體或只說前半句算 `partial` 以上（沿用造句檢查的諺語規則）
+  - 句型文字轉小寫、去標點、展開縮寫；**佔位詞清單**整段視為可替換：方括號 `[...]`、`sb`、`sth`、`someone`、`something`、`sb's`、`one's`、`V`、`V-ing`、`+ V`、`…`／`...`，以及句尾 `to do`／`doing` 的 `do`／`doing`（沿用萃取提示詞的佔位慣例 `prompts.ts`；退回判斷 N1 🔴）；其餘字為「固定字」
+  - be／have／do 的各種形式（am／is／are／was／were／'m／'s／'re／has／had／did…）視為同一個字；其他動詞允許 -s／-ed／-ing 變化，並內建**不規則動詞表**（break／broke／broken、run／ran、catch／caught…）
+  - 「實詞」＝固定字中排除功能字（to、that、the、a、of、in、on、at、for、be／have／do 各形式…）
+  - 結果分三種：`full`（固定字依序全部出現）、`partial`（實詞出現一半以上，含缺字或順序調換）、`none`；**實詞少於 3 個的句型沒有 `partial`**（so … that、used to 這類短句型只認 `full`，避免句子裡有 that／to 就被當候選；退回判斷 N2）
+  - **諺語另一條通過路**（Codex 第 2 輪、退回判斷 N1）：諺語實詞出現 ≥ 60%（涵蓋常見變體如 gets 代 catches、只說前半句）→ 記為 `proverb`，可走 `correct`／`better` 路徑
 - **判定候選與出題目標分開**（Codex 🟠）：
   - **出題目標**（給 `sceneOpener` 製造時機）：到期句型依「過期天數多 → 到期日早」排序取前 3 個
   - **判定候選**（給 `sceneTurn`，最多 15 個，以短編號 P1、P2… 送出、後端對回 id）：①逐字稿 `full` 比對到的句型 ②逐字稿 `partial` 比對到的句型 ③這張圖的出題目標 ④其他到期句型依同一排序補滿；超過 15 個時依此順序截斷（DeepSeek：優先序寫死）
@@ -133,13 +135,14 @@
 - 改用 `callQualityTextTimed`（截止約 15 秒）＋`validate` 跑完整整理函式（盤點 P-2）
 - **只判最後一句**，前面的對話只當上下文；前端送來的歷史限制輪數與字數，對方說只接受後端產生過的；逐字稿包在分隔標記、上限約 600 字（盤點 P-7）
 - 回傳每筆 `usedPatterns` 都要附 `evidence`（逐字稿原文片段），後端驗證分兩條路（盤點 P-3 🔴、Codex 🟠）：
-  - `correct`／`better`：片段在逐字稿裡，且 `matchPattern` 為 `full`
+  - `correct`／`better`：片段在逐字稿裡，且 `matchPattern` 為 `full`（諺語可為 `proverb`）
   - `wrong`：片段在逐字稿裡，且 `matchPattern` 為 `full` 或 `partial`（允許經驗證的缺字、順序調換，才能判出結構錯）
   - 不符合就丟掉這筆
 - **每一輪各自送一次 `sceneTurn`、只判該輪使用者說的話**（DeepSeek 釐清：一張圖 2～3 輪就判 2～3 次）
 - **接不上**：記進該輪紀錄、結算顯示提醒；不影響 `appliedCount`、`review`；句型判定獨立計算（DeepSeek）
-- 判 `wrong` 一定要附 `wrongType`（structure／meaning／timing），缺少或其他值一律降為 `better`（盤點 P-4 🔴）；提示詞逐項列出「不算用錯」的情況，並沿用 checkSentence「不要硬找問題、兩種說法同樣自然不算」
-- **辨識誤差**：後端一份易混淆字組（a／the、can／can't、of／have、's…）；修正句與 evidence 只差這些字時 `wrong` 降為 `better` 並附註「可能是辨識誤差」；新增「疑似辨識錯誤／沒有內容」判定，不判 wrong（盤點 P-5、I-6）
+- 判 `wrong` 一定要附 `wrongType`（structure／meaning／timing）（盤點 P-4 🔴）；提示詞逐項列出「不算用錯」的情況，並沿用 checkSentence「不要硬找問題、兩種說法同樣自然不算」
+- **辨識誤差**：後端一份易混淆字組（a／the、can／can't、of／have；**不含 'm／'s**，否則 used to 與 be used to 的混淆永遠判不出；退回判斷 N3）；新增「疑似辨識錯誤／沒有內容」判定，不判 wrong（盤點 P-5、I-6）
+- **後端整理順序**（退回判斷 N3）：①依 verdict 走對應驗證路，不符就丟掉 → ②`wrong` 缺 `wrongType`，或修正句與 evidence 只差易混淆字 → 降為 `better`，**降級後重新以 `correct` 路驗證（要 `full`／`proverb`），不符就丟掉**，不會變成通過
 - **轉文字時不把句型或提示句交給 Whisper 的 prompt**（PR #31 補字地雷；盤點 P-5）
 - 回傳記錄實際使用的模型（觀察是否落到付費；盤點 P-8）
 
@@ -183,7 +186,7 @@
 | ① 資料與規則（畫面不變） | A 的新欄位型別與讀取、`getUsageCount`、`patternReview.ts` 純函式、`REVAMP_START` 虛擬到期日、交易寫入函式（`appliedCount`／`review`／turnId 去重）、刪除句型清 `usages` | 沒有變化 |
 | ② 情境庫 | C：情境清單、`scenes`、`generate-scene-image`、教材情境、背景補產 | 背景開始累積情境圖 |
 | ③ 情境接話 | D：共用錄音 hook、`SceneDialogueView`、`sceneOpener`／`sceneTurn`、寫入、結算、存進句庫、自動模式；從語言模型分頁進入 | 可以玩情境接話；舊今日複習、勳章仍照舊 |
-| ④ 今日複習與畫面改版 | E＋F：今日複習改版、造句頁去分組與新 id、句型庫與詳情改版、勳章與階段改看活用度（`badgeTiersEarned`）、複述與重逢連動、移除舊練習與 10×10、改寫或刪除舊測試；**`CLAUDE.md`、`AGENTS.md` 的設計決策更新（需擁有者授權）** | 完整新版 |
+| ④ 今日複習與畫面改版 | E＋F：今日複習改版、造句頁去分組與新 id、句型庫與詳情改版、勳章與階段改看活用度（`badgeTierEarned`）、複述與重逢連動、移除舊練習與 10×10、改寫或刪除舊測試；**`CLAUDE.md`、`AGENTS.md` 的設計決策更新（需擁有者授權）** | 完整新版 |
 
 ## 問題盤點結果（2026-12-26，5 個子代理）
 共 47 條，去重後 38 條，對照程式碼後全部成立或部分成立，已寫進上方做法。代號：D＝資料相容、P＝提示詞與後端、F＝前端時序、I＝iPhone、S＝費用安全回歸
@@ -250,6 +253,38 @@
 6. **逐字稿保存**：接話紀錄永久保存你的逐字稿，目前沒有刪除方式。建議：先保存（日後做刪除功能）
 7. **CLAUDE.md、AGENTS.md** 的設計決策（每組 10 句、10 組、1000 解鎖）要在 ④ 前更新，這兩個檔案受保護，需要你在對話中明確授權
 8. 使用者用到「對方剛說過的句型」要不要照算？建議：照算（你聽懂並用對也是學到）
+9. **未到期時用錯也要退兩格嗎？** 需求寫「到期後用對拉長、用錯退兩格」。建議：**不論是否到期，用錯都退兩格**（錯誤本身代表還不熟）
+10. **④ 要改寫或刪除的文案與舊行為測試**（`badges`、`uiCopyBadgesProfile`、`uiCopyLanguageLibrary`、`uiCopyLanguageReview`、`uiCopyMotion`、`sessionHighlights`、`patternMastery`、`groupMastery`、`autoReview*` 等，清單見盤點 S-7）：專案規則是不可為了通過而弱化測試，這些測試鎖住的是要被移除的行為，需要你同意在 ④ 改寫或刪除（PR #62 有先例）
+11. **Firestore 規則**：規則不在 repo，如果預覽網站寫入新路徑被拒絕，需要你到 Firebase 主控台加規則（會附上要加的規則內容）
+
+## 驗收條件（✅ 自動測試／👀 手動試用；各批 PR 再細化）
+**① 資料與規則**
+1. `getUsageCount`＝已檢查句數＋`appliedCount`；舊句型沒有新欄位時值正確（✅）
+2. `applyReviewResult`：到期用對升一級、看提示不升級、用錯退兩格、未到期用對 review 不變；擁有者核准的例子（隔天 → 4 → 8 → 30 → 90 → 180；30 用錯 → 4）（✅）
+3. 虛擬到期日：以傳入錨點計算、分散在 7 天內、同一句型結果固定、隔天再讀不變（✅）
+4. 交易寫入：同一 turnId 重複套用無效；只更新 `appliedCount`、`review`，其他句子與舊欄位內容完全不變；找不到的句型略過（✅）
+5. `updatePatternSentences`：已檢查句數 0→1 且沒有 `review` → 同一交易寫入隔天到期；已有句子的舊句型不寫（✅）
+6. 刪除句型一併刪 `usages`（✅）
+**② 情境庫**
+7. 固定情境清單 ≥ 30、各有 13 大類與 `settingEn`，`settingEn` 不含文字／招牌／螢幕類字（✅）
+8. 產圖失敗分類：額度用完隔天恢復補產、不計入永久失敗；內容錯誤 3 次才標 failed；產生中不重複請求（✅）
+9. 👀 圖片不含文字、主題相符；看圖題產圖不受影響
+**③ 情境接話**
+10. `matchPattern`：方括號與 sb／sth／V／to do 佔位、be／have／do 變化、不規則動詞（broke the ice）、-s／-ed／-ing、缺字與調換為 partial、實詞 < 3 只認 full、諺語變體與前半句為 proverb（✅）
+11. 判定候選：full → partial → 出題目標 → 其他到期，最多 15 個；16 個以上到期句型時使用非到期句型仍判得到（✅）
+12. `sceneTurn` 整理：表外 patternId、表外 verdict、evidence 不在逐字稿或比對不符 → 丟掉；漏固定字或調換的結構錯能判 wrong；wrong 缺 wrongType 或只差易混淆字 → 降為 better 後須 full 才保留；'m／'s 不降級（✅）
+13. 對方說防洩漏：用到到期句型固定字 → 重產，仍用到 → 移出目標（✅）
+14. 時序：晚到的判定不改畫面、不推進；停止後計時與回呼不再作用；看提示只算看過的那個句型；存進句庫重複按只存一筆（✅）
+15. 錄音：收音逾時走 PR #70 方案 B；8 秒自對方語音結束起算；沒開口不算連續停止（✅）
+16. 冷啟動：沒有正在練習的句型不能開局；情境圖不足時用文字情境卡（✅）
+17. 👀 iPhone：一局 5 張圖完整玩完、自動模式、看提示、存進句庫；聽筒出聲與音量；等待 AI 時 AudioContext 不被暫停
+18. 👀 預覽網站實際寫入 `scenes`、`openers`、`sceneSessions`、`usages`
+**④ 畫面與連動**
+19. 今日複習只依句型 `review` 排程，不再讀舊 `mastery`／`maintenance`（✅）
+20. 勳章與階段看活用度、`badgeTierEarned` 只升不降、刪句子不收回（✅）
+21. 複述改用與情境接話相同的判定契約後才影響排程；重逢只記錄（✅）
+22. 新造句子用新 id、仍寫 `mastery: 0` 與遠的 `nextAvailableAt`（✅）
+23. 👀 完整新版流程：造句 → 情境接話 → 今日到期 → 勳章
 
 ## 手動試用步驟
 （各批 PR 定稿）
@@ -273,5 +308,6 @@
 
 ## 進度紀錄
 - 2026-12-26：建立規劃文件（架構盤點由 Explore 子代理完成）
+- 2026-12-26：退回判斷第 1 輪：N1 🔴（佔位詞、不規則動詞、諺語）、N2～N6 🟠、S-7 決定清單 → 全部修正；補回驗收條件段落（前一次改寫時誤刪）；Codex 第 2 輪 1 條 🟠（諺語變體）併入 N1 處理
 - 2026-12-26：開草稿 PR #71；委員會第一輪（Gemini、DeepSeek）＋Codex 4 條 🟠，全部整合
 - 2026-12-26：問題盤點 5 個子代理（38 條），全部寫進做法；分批改為「① 畫面不變 → ② 情境庫 → ③ 情境接話 → ④ 畫面、勳章、連動一起切換」
