@@ -323,6 +323,7 @@
 - 2026-12-26：擁有者核准需求（見上方「已確認的需求」）並同意開規劃；PR #69 暫停併入
 
 ## 進度紀錄
+- 2026-12-26：第 ④b 批（PR #76）審查：第 1 輪 Codex 🟠 今日複習無法捲動、🟠 造句可重複送出；子代理 🔴 勳章房仍讀已改名的 `row.mastered`（缺 `@types/react`，型別檢查沒擋下）、🟠 誤刪跟讀／複述仍有效的準備文案斷言、🟡 句庫不顯示語組 → 全部修正（`d671be5`）；第 2 輪 Codex、Gemini 都沒有意見；「畫面與回歸」子代理被外部安全系統中斷未完成。已合入最新 main，等擁有者在預覽網站試用並 Merge
 - 2026-12-26：第 ④a 批 PR #75 已由擁有者 Merge。④b 分支 `ai/lm-revamp-ui`：驗收測試 commit `d145ada`；實作：今日複習改為到期句型清單（`todayDue.ts`，過期 > 7 天標示）＋「開始情境接話」；勳章與階段改看活用度、`badgeTierEarned` 在判定交易與造句交易跨門檻時寫入（只升不降）；造句頁取消分組、新 id（`sentenceIds.ts`，`mastery: 0`＋遠的 `nextAvailableAt`）、句庫清單（造句＋`usages`）、不再背景產生舊題目、句子 ≥ 300 時警示；句型詳情、句型庫卡片、速覽卡改為活用度進度條（`UsageBar`）與下次複習日；情境接話結算列出這局新勳章；移除 `GroupSelectionView`、`GroupDetailView`、`PatternPracticeSessionView`、`autoReview`、`groupUnlock`、`groupMastery`、`MasterySegments`、`maintenance`（服務與邏輯）、`sessionHighlights`、`practicePrompts`、`autoReviewGuards`；依擁有者同意（決定 10）刪除或改寫鎖住舊行為的測試；`CLAUDE.md`、`AGENTS.md` 設計決策更新
 - 2026-12-26：第 ④a 批審查第 2 輪：Codex、Gemini 都沒有意見；已合入最新 main，等擁有者 Merge PR #75；之後 ④b（畫面、勳章、階段切換，需擁有者在預覽網站試用）
 - 2026-12-26：第 ④a 批（PR #75）審查第 1 輪：Codex 🟠 複述沒有「疑似辨識錯誤不判用錯」、🟠 排程寫入失敗沒提示 → 修正（提示詞要回 recognitionSuspect／noContent、複述畫面可用相同 turnId 重試）；子代理 🟠 evidence 指示與教材「原文」撞名、判定被改掉時說明矛盾 → 修正；🟡 複述用對但句型還沒造過句時不加活用度（符合需求 5「正在練習＝至少造過一句」）、④a～④b 之間舊維持卡不再被延後（短期、已知）；Gemini 無意見
