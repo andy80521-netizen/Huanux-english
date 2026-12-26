@@ -323,6 +323,7 @@
 - 2026-12-26：擁有者核准需求（見上方「已確認的需求」）並同意開規劃；PR #69 暫停併入
 
 ## 進度紀錄
+- 2026-12-26：第 ① 批 PR #71 已由擁有者 Merge。第 ② 批（情境庫）開新分支 `ai/lm-revamp-scenes`：驗收測試 commit `17a54c5`（修改前失敗）；實作：`sceneCatalog.ts`（34 個固定情境、13 大類）、`sceneLibrary.ts`（補固定情境、教材情境、背景補產，登入 90 秒後執行）、`generate-scene-image` 背景函式（租約 `imageLease` 防兩台裝置重複產、產圖描述由後端讀資料庫）、`cloudflareImage.ts` 錯誤分類、`ai-text` 新工作 `materialScenes`；check.sh 通過
 - 2026-12-26：第 ① 批審查第 2 輪：Codex、Gemini 都沒有意見；已合入最新 main。等擁有者在預覽網站試用後 Merge；之後第 ② 批另開 PR
 - 2026-12-26：第 ① 批審查第 1 輪：Codex 1 條（呼叫端原地修改陣列，首句 review 永遠寫不進去）→ 已修正並補實際執行交易的測試 `tests/lmRevampBatch1Tx.test.ts`；Gemini 無問題；子代理 3 個：🟠 2 條（Firestore 規則不在 repo：usages 讀取被拒會擋住刪除 → 改成失敗只警告；造第一句多寫 review 欄位若被規則擋 → 列入手動試用必測）、🟡 7 條（同輪重複句型合併、NaN、dueAt／level 異常、沒在練習的句型不建排程 → 已修正；看提示寫法 → 已釐清；①～③ 之間造的句型在 ③ 上線時集中過期、③ 呼叫端只送正在練習的句型 → 留給第 ③ 批處理）
 - 2026-12-26：第 ① 批驗收測試 commit `d22e680`（修改前失敗：找不到 patternReview）；實作完成，check.sh 通過（84 個檔案、1598 個測試）。下一步：正式審查（已完成，見上方）
