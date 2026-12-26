@@ -88,7 +88,20 @@ export default async (req: Request) => {
         return new Response(null, { status: 200 });
     }
     const settingEn = str(snap.fields.settingEn).trim();
-    if (!settingEn) return new Response(null, { status: 200 });
+    if (!settingEn) {
+        await patchScene(uid, sceneId, idToken, snap.updateTime, { imageStatus: { stringValue: 'failed' } });
+        return new Response(null, { status: 200 });
+    }
+
+    // 產圖之外的失敗（上傳、寫回）：計入失敗次數，避免規則擋住時無限重產、吃掉看圖題共用的免費額度（審查子代理 🟠）
+    const recordFailure = async (kind: CloudflareErrorKind | 'store', at: SceneSnap) => {
+        const next = applySceneImageFailure({ imageAttempts: num(at.fields.imageAttempts) }, kind, Date.now());
+        await patchScene(uid, sceneId, idToken, at.updateTime, {
+            imageStatus: { stringValue: next.imageStatus },
+            imageAttempts: { integerValue: String(next.imageAttempts) },
+            imageRetryAfter: { integerValue: String(next.imageRetryAfter) },
+        });
+    };
 
     let image: Buffer;
     try {
@@ -96,12 +109,7 @@ export default async (req: Request) => {
     } catch (err: any) {
         const kind: CloudflareErrorKind = err instanceof CloudflareImageError ? err.kind : 'transient';
         console.warn(`[情境圖] 產圖失敗（${kind}）:`, err?.message || err);
-        const next = applySceneImageFailure({ imageAttempts: num(snap.fields.imageAttempts) }, kind, Date.now());
-        await patchScene(uid, sceneId, idToken, snap.updateTime, {
-            imageStatus: { stringValue: next.imageStatus },
-            imageAttempts: { integerValue: String(next.imageAttempts) },
-            imageRetryAfter: { integerValue: String(next.imageRetryAfter) },
-        });
+        await recordFailure(kind, snap);
         return new Response(null, { status: 200 });
     }
 
@@ -118,7 +126,9 @@ export default async (req: Request) => {
         imageUrl = `https://firebasestorage.googleapis.com/v0/b/${BUCKET}/o/${encodeURIComponent(storagePath)}?alt=media&token=${token}`;
     } catch (err: any) {
         console.error('[情境圖] 上傳圖片失敗:', err?.message || err);
-        return new Response(null, { status: 200 });   // 租約逾時後前端會再請求
+        const at = await stillOwned(uid, sceneId, idToken, lease);
+        if (at) await recordFailure('store', at);
+        return new Response(null, { status: 200 });
     }
 
     // 產圖期間文件可能被改過：重新讀取確認租約，再以新的 updateTime 寫回；最多 3 次
@@ -133,9 +143,12 @@ export default async (req: Request) => {
             console.log(`[情境圖] 完成：${sceneId}`);
             return new Response(null, { status: 200 });
         }
-        current = await stillOwned(uid, sceneId, idToken, lease);
+        const again = await stillOwned(uid, sceneId, idToken, lease);
+        if (!again) { current = null; break; }
+        current = again;
     }
     console.log('[情境圖] 未寫回（租約已被接手或寫入衝突），刪除剛上傳的圖片');
+    if (current) await recordFailure('store', current);   // 租約仍是自己的卻一直寫不回 → 計次
     await deleteStorageFile(storagePath, idToken);
     return new Response(null, { status: 200 });
 };

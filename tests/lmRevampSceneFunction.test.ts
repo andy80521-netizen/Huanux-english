@@ -89,3 +89,26 @@ describe('generate-scene-image', () => {
     expect(f.imageStatus.stringValue).toBe('failed');
   });
 });
+
+describe('generate-scene-image 審查補充', () => {
+  it('上傳失敗 → 計入失敗次數並設定重試時間（不無限重產）', async () => {
+    cf.mockResolvedValue({ data: Buffer.from('img'), mimeType: 'image/jpeg' });
+    const base = fakeFetch();
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: any = {}) => {
+      if (url.includes('firebasestorage') && (init.method || 'GET') === 'POST') { calls.push({ url, method: 'POST' }); return new Response('denied', { status: 403 }); }
+      return base(url, init);
+    }));
+    const { default: handler } = await import('../netlify/functions/generate-scene-image');
+    await handler(req({ idToken: 'good', sceneId: 'a', lease: 'L1' }));
+    const f = patches()[0].body.fields;
+    expect(f.imageAttempts.integerValue).toBe('1');
+    expect(Number(f.imageRetryAfter.integerValue)).toBeGreaterThan(Date.now());
+  });
+  it('settingEn 空白 → 標 failed，不產圖', async () => {
+    sceneDoc.settingEn = '';
+    const { default: handler } = await import('../netlify/functions/generate-scene-image');
+    await handler(req({ idToken: 'good', sceneId: 'a', lease: 'L1' }));
+    expect(cf).not.toHaveBeenCalled();
+    expect(patches()[0].body.fields.imageStatus.stringValue).toBe('failed');
+  });
+});

@@ -282,7 +282,7 @@
 15. 錄音：收音逾時走 PR #70 方案 B；8 秒自對方語音結束起算；沒開口不算連續停止（✅）
 16. 冷啟動：沒有正在練習的句型不能開局；情境圖不足時用文字情境卡（✅）
 17. 👀 iPhone：一局 5 張圖完整玩完、自動模式、看提示、存進句庫；聽筒出聲與音量；等待 AI 時 AudioContext 不被暫停
-18. 👀 預覽網站實際寫入 `scenes`、`openers`、`sceneSessions`、`usages`
+18. 👀 預覽網站實際寫入 `scenes`、`openers`、`sceneSessions`、`usages`，以及 Storage 的 `sceneImages/`（第 ② 批審查補充）
 **④ 畫面與連動**
 19. 今日複習只依句型 `review` 排程，不再讀舊 `mastery`／`maintenance`（✅）
 20. 勳章與階段看活用度、`badgeTierEarned` 只升不降、刪句子不收回（✅）
@@ -323,6 +323,7 @@
 - 2026-12-26：擁有者核准需求（見上方「已確認的需求」）並同意開規劃；PR #69 暫停併入
 
 ## 進度紀錄
+- 2026-12-26：第 ② 批審查第 1 輪：Codex 🔴 `materialScenes` 沒加進 ai-text 白名單（Gemini、子代理也抓到）→ 已修正並補 handler 測試；Codex 🟠 背景只跑一次 → 改成每 15 分鐘補一小批、登出／換帳號停止；子代理 🟠 上傳／寫回失敗不記錄會無限重產 → 計入失敗次數；🟡 401／403／404 改為設定錯誤（6 小時後再試、不計次）、`exceeded` 收窄、settingEn 空白標 failed、教材情境改交易內只在不存在時建立、本機紀錄依帳號分開且寫入成功後才記
 - 2026-12-26：第 ① 批 PR #71 已由擁有者 Merge。第 ② 批（情境庫）開新分支 `ai/lm-revamp-scenes`：驗收測試 commit `17a54c5`（修改前失敗）；實作：`sceneCatalog.ts`（34 個固定情境、13 大類）、`sceneLibrary.ts`（補固定情境、教材情境、背景補產，登入 90 秒後執行）、`generate-scene-image` 背景函式（租約 `imageLease` 防兩台裝置重複產、產圖描述由後端讀資料庫）、`cloudflareImage.ts` 錯誤分類、`ai-text` 新工作 `materialScenes`；check.sh 通過
 - 2026-12-26：第 ① 批審查第 2 輪：Codex、Gemini 都沒有意見；已合入最新 main。等擁有者在預覽網站試用後 Merge；之後第 ② 批另開 PR
 - 2026-12-26：第 ① 批審查第 1 輪：Codex 1 條（呼叫端原地修改陣列，首句 review 永遠寫不進去）→ 已修正並補實際執行交易的測試 `tests/lmRevampBatch1Tx.test.ts`；Gemini 無問題；子代理 3 個：🟠 2 條（Firestore 規則不在 repo：usages 讀取被拒會擋住刪除 → 改成失敗只警告；造第一句多寫 review 欄位若被規則擋 → 列入手動試用必測）、🟡 7 條（同輪重複句型合併、NaN、dueAt／level 異常、沒在練習的句型不建排程 → 已修正；看提示寫法 → 已釐清；①～③ 之間造的句型在 ③ 上線時集中過期、③ 呼叫端只送正在練習的句型 → 留給第 ③ 批處理）

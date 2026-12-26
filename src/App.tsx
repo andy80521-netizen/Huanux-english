@@ -99,9 +99,11 @@ const App: React.FC = () => {
   }, []);
   
   // 語言模型改版 ②：登入後在背景累積情境庫與情境圖（畫面不變；docs/plans/lm-revamp.md C）
+  const sceneUid = user && !user.isAnonymous ? user.uid : null;
   useEffect(() => {
-    if (user && !user.isAnonymous) startSceneLibraryBackground();
-  }, [user]);
+    if (!sceneUid) return;
+    return startSceneLibraryBackground(sceneUid);
+  }, [sceneUid]);
 
   useEffect(() => { vocabDataRef.current = vocabData; }, [vocabData]);
 

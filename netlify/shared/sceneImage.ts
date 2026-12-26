@@ -4,6 +4,8 @@ import type { CloudflareErrorKind } from './cloudflareImage';
 export const MAX_SCENE_IMAGE_ATTEMPTS = 3;
 /** 網路／服務錯誤、內容錯誤後多久再試 */
 export const SCENE_IMAGE_RETRY_MS = 30 * 60 * 1000;
+/** 金鑰／設定錯誤後多久再試（修好設定後自動恢復，不永久標 failed） */
+export const SCENE_IMAGE_CONFIG_RETRY_MS = 6 * 60 * 60 * 1000;
 
 // 13 大類（與 src/utils/sceneCatalog.ts 的 SCENE_CATEGORIES、prompts.ts 的 PRIMARY_CATEGORY_GUIDE 相同，測試確認一致）
 export const SCENE_CATEGORY_NAMES = [
@@ -36,13 +38,16 @@ export interface SceneImageFailureState {
     imageRetryAfter: number;
 }
 
-/** 依錯誤類別決定下一步：只有內容錯誤計入失敗次數 */
-export function applySceneImageFailure(prev: { imageAttempts?: number }, kind: CloudflareErrorKind, now: number): SceneImageFailureState {
+/** 依錯誤類別決定下一步：只有內容錯誤（含上傳、寫回一直失敗的 store）計入失敗次數 */
+export function applySceneImageFailure(prev: { imageAttempts?: number }, kind: CloudflareErrorKind | 'store', now: number): SceneImageFailureState {
     const attempts = Number.isFinite(Number(prev.imageAttempts)) ? Math.max(0, Math.floor(Number(prev.imageAttempts))) : 0;
     if (kind === 'quota') {
         return { imageStatus: 'none', imageAttempts: attempts, imageRetryAfter: nextQuotaResetAt(now) };
     }
-    if (kind === 'content') {
+    if (kind === 'config') {
+        return { imageStatus: 'none', imageAttempts: attempts, imageRetryAfter: now + SCENE_IMAGE_CONFIG_RETRY_MS };
+    }
+    if (kind === 'content' || kind === 'store') {
         const next = attempts + 1;
         return { imageStatus: next >= MAX_SCENE_IMAGE_ATTEMPTS ? 'failed' : 'none', imageAttempts: next, imageRetryAfter: now + SCENE_IMAGE_RETRY_MS };
     }

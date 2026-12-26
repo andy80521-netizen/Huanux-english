@@ -83,7 +83,7 @@ export async function addMaterialScenes(now: number = Date.now()): Promise<numbe
   if (!user) return 0;
   const uid = user.uid;
   const scenes = await listScenes(uid);
-  const usedMaterials = new Set([...(scenes.map(s => s.materialId).filter(Boolean) as string[]), ...readMaterialsTried()]);
+  const usedMaterials = new Set([...(scenes.map(s => s.materialId).filter(Boolean) as string[]), ...readMaterialsTried(uid)]);
   const matSnap = await getDocs(query(collection(db, `artifacts/${appId}/users/${uid}/materials`), orderBy('createdAt', 'desc'), limit(3)));
   const materials = matSnap.docs
     .map(d => ({ id: d.id, data: d.data() as any }))
@@ -105,59 +105,79 @@ export async function addMaterialScenes(now: number = Date.now()): Promise<numbe
   if (!res.ok) throw new Error(`教材情境產生失敗 (HTTP ${res.status})`);
   const data = await res.json().catch(() => ({}));
   const items: any[] = Array.isArray(data?.scenes) ? data.scenes.slice(0, 2) : [];
-  const existingIds = new Set(scenes.map(s => s.id));
-  const batch = writeBatch(db);
   let added = 0;
-  items.forEach((s, i) => {
+  for (let i = 0; i < items.length; i++) {
+    const s = items[i];
     const mid = typeof s.materialId === 'string' && materials.some(m => m.id === s.materialId) ? s.materialId : materials[0].id;
-    const id = `mat-${safeId(mid)}-${i}`;
-    if (existingIds.has(id)) return;
-    batch.set(doc(db, scenesPath(uid), id), {
-      titleZh: s.titleZh, category: s.category, settingZh: s.settingZh, settingEn: s.settingEn,
-      source: 'material', materialId: mid, ...newSceneFields(now + i),
+    const ref = doc(db, scenesPath(uid), `mat-${safeId(mid)}-${i}`);
+    // 兩台裝置同時產生時，後寫的不可蓋掉先寫那台的產圖狀態 → 交易內只在不存在時建立
+    const created = await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      if (snap.exists()) return false;
+      tx.set(ref, {
+        titleZh: s.titleZh, category: s.category, settingZh: s.settingZh, settingEn: s.settingEn,
+        source: 'material', materialId: mid, ...newSceneFields(now + i),
+      });
+      return true;
     });
-    added++;
-  });
-  // 這次送出的教材都記為已處理（記在本機）：沒產出情境的教材也不重複送
-  markMaterialsTried(materials.map(m => m.id));
-  if (added) await batch.commit();
+    if (created) added++;
+  }
+  // 寫入成功後才記為已處理（記在本機、依帳號分開）：沒產出情境的教材也不重複送
+  markMaterialsTried(uid, materials.map(m => m.id));
   return added;
 }
 
-const TRIED_KEY = 'huanux.sceneMaterialsTried';
-const DAY_KEY = 'huanux.sceneLibraryDay';
-function readMaterialsTried(): string[] {
+const triedKey = (uid: string) => `huanux.sceneMaterialsTried.${uid}`;
+const dayKey = (uid: string) => `huanux.sceneLibraryDay.${uid}`;
+function readMaterialsTried(uid: string): string[] {
   try {
-    const v = JSON.parse(localStorage.getItem(TRIED_KEY) || '[]');
+    const v = JSON.parse(localStorage.getItem(triedKey(uid)) || '[]');
     return Array.isArray(v) ? v.filter((x: unknown) => typeof x === 'string') : [];
   } catch { return []; }
 }
-function markMaterialsTried(ids: string[]) {
+function markMaterialsTried(uid: string, ids: string[]) {
   try {
-    const prev: string[] = JSON.parse(localStorage.getItem(TRIED_KEY) || '[]');
-    localStorage.setItem(TRIED_KEY, JSON.stringify([...new Set([...prev, ...ids])].slice(-50)));
+    localStorage.setItem(triedKey(uid), JSON.stringify([...new Set([...readMaterialsTried(uid), ...ids])].slice(-50)));
   } catch { /* 瀏覽器不允許儲存時略過 */ }
 }
 
-let started = false;
-/** App 登入後呼叫：延遲一段時間再在背景跑（不搶啟動時的讀寫與看圖題產圖） */
-export function startSceneLibraryBackground(delayMs: number = 90_000): void {
-  if (started) return;
-  started = true;
-  setTimeout(async () => {
+/** 背景補產間隔：開著 App 時持續小批補產（Codex 審查：只跑一次無法累積到 30 張、額度隔天也不會恢復） */
+export const SCENE_BACKGROUND_INTERVAL_MS = 15 * 60 * 1000;
+
+const isCurrentRealUser = (uid: string) => {
+  const u = auth.currentUser;
+  return !!u && !u.isAnonymous && u.uid === uid;
+};
+
+/**
+ * App 登入（正式帳號）後呼叫：延遲一段時間後補固定情境、每天一次教材情境，之後每 15 分鐘補產一小批情境圖。
+ * 回傳停止函式（登出、換帳號時呼叫）；每次執行前都確認目前帳號仍是同一個正式帳號。
+ */
+export function startSceneLibraryBackground(uid: string, delayMs: number = 90_000): () => void {
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let first = true;
+  const tick = async () => {
+    if (stopped || !isCurrentRealUser(uid)) return;
     try {
-      await ensureSceneCatalog();
-      let today = '';
-      try { today = new Date().toISOString().slice(0, 10); } catch { /* 略過 */ }
-      let ranToday = false;
-      try { ranToday = localStorage.getItem(DAY_KEY) === today; } catch { /* 略過 */ }
-      if (!ranToday) {
-        try { localStorage.setItem(DAY_KEY, today); } catch { /* 略過 */ }
-        await addMaterialScenes().catch(err => console.warn('[情境庫] 教材情境略過:', err?.message || err));
+      if (first) {
+        first = false;
+        await ensureSceneCatalog();
+        const today = new Date().toISOString().slice(0, 10);
+        let ranToday = false;
+        try { ranToday = localStorage.getItem(dayKey(uid)) === today; } catch { /* 略過 */ }
+        if (!ranToday) {
+          const n = await addMaterialScenes().catch(err => { console.warn('[情境庫] 教材情境略過:', err?.message || err); return -1; });
+          if (n >= 0) { try { localStorage.setItem(dayKey(uid), today); } catch { /* 略過 */ } }
+        }
       }
-      await requestSceneImages();
+      if (!stopped && isCurrentRealUser(uid)) await requestSceneImages();
     } catch (err: any) {
-      console.warn('[情境庫] 背景作業失敗（下次開啟 App 再試）:', err?.message || err);
+      console.warn('[情境庫] 背景作業失敗（稍後再試）:', err?.message || err);
+    } finally {
+      if (!stopped) timer = setTimeout(tick, SCENE_BACKGROUND_INTERVAL_MS);
     }
-  }, delayMs);
+  };
+  timer = setTimeout(tick, delayMs);
+  return () => { stopped = true; if (timer) clearTimeout(timer); };
 }

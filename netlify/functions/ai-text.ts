@@ -83,7 +83,8 @@ export default async (req: Request) => {
         'segmentMaterial',
         'reviewRetell',
         'reviewExtraction',
-        'analyzeSentence'
+        'analyzeSentence',
+        'materialScenes'
     ];
     if (!task || typeof task !== 'string' || !ALLOWED_TASKS.includes(task)) {
         return json(400, { error: '不支援的工作' });
