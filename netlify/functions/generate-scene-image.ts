@@ -171,8 +171,19 @@ export default async (req: Request) => {
         failKind = isTransientStatus(status) ? 'transient' : 'store';
         break;
     }
+    // 寫入結果不確定時（例如已提交但回應前斷線），刪檔前先確認文件沒有引用這張圖；讀不到就保留圖片（Codex 第 3 輪）
+    const latest = await readScene(uid, sceneId, idToken);
+    if (!latest) {
+        console.warn('[情境圖] 無法確認寫回結果，保留已上傳的圖片');
+        return new Response(null, { status: 200 });
+    }
+    if (str(latest.fields.imagePath) === storagePath) {
+        console.log(`[情境圖] 完成（寫回已生效）：${sceneId}`);
+        return new Response(null, { status: 200 });
+    }
     console.log('[情境圖] 未寫回（租約已被接手或寫入失敗），刪除剛上傳的圖片');
-    if (current && failKind) await recordFailure(failKind, current);
+    const owned = str(latest.fields.imageStatus) === 'generating' && str(latest.fields.imageLease) === lease && !str(latest.fields.imageUrl);
+    if (owned && failKind) await recordFailure(failKind, latest);
     await deleteStorageFile(storagePath, idToken);
     return new Response(null, { status: 200 });
 };

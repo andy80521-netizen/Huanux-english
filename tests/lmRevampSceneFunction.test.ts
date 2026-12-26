@@ -139,3 +139,41 @@ describe('generate-scene-image 審查第 2 輪（Codex）', () => {
     }
   });
 });
+
+describe('generate-scene-image 審查第 3 輪（Codex）', () => {
+  it('寫回已提交但回應前斷線 → 不刪除已被文件引用的圖片', async () => {
+    cf.mockResolvedValue({ data: Buffer.from('img'), mimeType: 'image/jpeg' });
+    const base = fakeFetch();
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: any = {}) => {
+      const method = init.method || 'GET';
+      if (url.includes('firestore.googleapis.com') && method === 'PATCH') {
+        const body = JSON.parse(init.body);
+        calls.push({ url, method, body });
+        if (body.fields.imagePath) {   // 提交成功後斷線
+          sceneDoc = { ...sceneDoc, imageStatus: 'done', imageUrl: body.fields.imageUrl.stringValue, imagePath: body.fields.imagePath.stringValue };
+          throw new TypeError('network lost');
+        }
+        return new Response('{}', { status: 412 });
+      }
+      return base(url, init);
+    }));
+    const { default: handler } = await import('../netlify/functions/generate-scene-image');
+    await handler(req({ idToken: 'good', sceneId: 'a', lease: 'L1' }));
+    expect(calls.some(c => c.method === 'DELETE')).toBe(false);
+    expect(sceneDoc.imageStatus).toBe('done');
+  });
+  it('確認時讀不到文件 → 保留圖片', async () => {
+    cf.mockResolvedValue({ data: Buffer.from('img'), mimeType: 'image/jpeg' });
+    const base = fakeFetch();
+    let reads = 0;
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: any = {}) => {
+      const method = init.method || 'GET';
+      if (url.includes('firestore.googleapis.com') && method === 'GET' && ++reads > 1) return new Response('x', { status: 503 });
+      if (url.includes('firestore.googleapis.com') && method === 'PATCH') { calls.push({ url, method }); throw new TypeError('lost'); }
+      return base(url, init);
+    }));
+    const { default: handler } = await import('../netlify/functions/generate-scene-image');
+    await handler(req({ idToken: 'good', sceneId: 'a', lease: 'L1' }));
+    expect(calls.some(c => c.method === 'DELETE')).toBe(false);
+  });
+});
