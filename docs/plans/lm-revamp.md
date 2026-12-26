@@ -323,6 +323,7 @@
 - 2026-12-26：擁有者核准需求（見上方「已確認的需求」）並同意開規劃；PR #69 暫停併入
 
 ## 進度紀錄
+- 2026-12-26：第 ② 批 PR #72 已由擁有者 Merge。第 ③ 批拆成兩個 PR（③a 判定引擎、畫面不變；③b 情境接話畫面），分支 `ai/lm-revamp-dialogue`。③a 驗收測試 commit `268db77`；實作：`netlify/shared/patternMatch.ts`（前端由 `src/utils/patternMatch.ts` 轉出）、`sceneDialogue.ts`（類型表、去前綴、防洩漏、易混淆字、判定整理、提示詞、對方說簽章）、`src/utils/sceneCandidates.ts`、`aiKeys.callFreeQualityTextTimed`（只用免費，擁有者決定 1）、ai-text 新工作 `sceneOpener`、`sceneTurn`；諺語沒有 partial（寬鬆路是 proverb）
 - 2026-12-26：第 ② 批審查第 4 輪：Codex、Gemini 都沒有意見；已合入最新 main。等擁有者在預覽網站試用後 Merge PR #72；之後第 ③ 批另開 PR
 - 2026-12-26：第 ② 批審查第 3 輪：Codex 🟠 寫回結果不確定時會誤刪已引用的圖 → 刪檔前重新讀取確認，讀不到就保留；Gemini 無問題
 - 2026-12-26：第 ② 批審查第 2 輪：Codex 🟠 上傳暫時失敗也計次會永久停產 → 依 HTTP 狀態區分（連線、429、5xx 不計次）；Gemini 🟡 首次補固定情境失敗後不再重試 → 成功才標記

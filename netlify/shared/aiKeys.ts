@@ -225,3 +225,26 @@ export async function callQualityTextTimed(
   validate(g.text);
   return { text: g.text, model: g.model || '' };
 }
+
+// ===== 只用免費額度的品質工作（情境接話；擁有者 2026-12-26 決定：免費用完就提示、不用付費）=====
+// Groq（免費）→ Gemini 3.6-flash、Gemma（免費金鑰）；沒有付費模型
+export const FREE_ONLY_QUALITY_MODELS = { free: ['gemini-3.6-flash', 'gemma-4-31b-it'], paid: [] as string[] };
+
+const freeOnlyTimedGemini: TimedGeminiCall = async (label, prompt, temperature, deadline) => {
+  let usedModel = '';
+  const response = await callGeminiFreeThenPaid(label, (ai, model) => {
+    usedModel = model;
+    return ai.models.generateContent({ model, contents: prompt, config: { temperature } });
+  }, FREE_ONLY_QUALITY_MODELS, deadline);
+  return { text: response.text || '', model: usedModel };
+};
+
+/** 同 callQualityTextTimed，但 Gemini 只用免費金鑰；全部失敗時丟出 status 503 的錯誤 */
+export async function callFreeQualityTextTimed(
+  label: string,
+  prompt: string,
+  temperature: number,
+  opts: Omit<Parameters<typeof callQualityTextTimed>[3], 'gemini'>
+): Promise<{ text: string; model: string }> {
+  return callQualityTextTimed(label, prompt, temperature, { ...opts, gemini: freeOnlyTimedGemini });
+}
