@@ -38,6 +38,13 @@ import {
 
 // ── 情境接話（語言模型改版 D）：輸入驗證 ──
 const SCENE_FREE_EXHAUSTED = '今天的免費 AI 額度可能用完了（或 AI 暫時忙碌），請稍後或明天再試';
+const SCENE_BAD_OUTPUT = 'AI 這次的回覆格式不對，請再試一次';
+/** 免費模型都失敗（503）→ 額度用完的提示；其他（格式一直不合格）→ 請再試一次（審查 🟡） */
+const sceneAiError = (e: any) => {
+    const err: any = new Error(e?.status === 503 ? SCENE_FREE_EXHAUSTED : SCENE_BAD_OUTPUT);
+    if (e?.status === 503) err.status = 503;
+    return err;
+};
 const str = (v: any, max: number) => typeof v === 'string' && v.trim().length > 0 && v.length <= max;
 const validScene = (s: any): s is SceneInfo => !!s && str(s.titleZh, 40) && str(s.settingZh, 200) && str(s.category, 20);
 const validPromptPatterns = (list: any, max: number): list is PromptPattern[] =>
@@ -364,23 +371,30 @@ export default async (req: Request) => {
                 let parsed: any = null;
                 try {
                     const r = await callFreeQualityTextTimed(task, buildSceneOpenerPrompt(scene, activeTargets, lineType, avoid), 0.8, {
-                        deadlineMs: 15000, groqTimeoutMs: 8000, maxTokens: 1500,
+                        deadlineMs: 15000, groqTimeoutMs: 7000, minRemainingMs: 5000, maxTokens: 1500,
                         validate: (t) => { parsed = cleanAndParseJSON(t); if (!sanitizePartnerLine(parsed?.partnerEn)) throw new Error('對方說不合格'); },
                     });
                     model = r.model;
                 } catch (e: any) {
-                    if (line) break;
-                    const err: any = new Error(SCENE_FREE_EXHAUSTED); err.status = 503; throw err;
+                    if (line) {
+                        // 重產失敗：保留第一次的句子，但它洩漏的目標要移出（審查 🟠）
+                        removed.push(...avoid);
+                        activeTargets = activeTargets.filter(t => !avoid.includes(t.code));
+                        break;
+                    }
+                    throw sceneAiError(e);
                 }
                 const en = sanitizePartnerLine(parsed?.partnerEn)!;
-                line = { en, zh: sanitizePartnerZh(parsed?.partnerZh), type: isPartnerLineType(parsed?.lineType) ? parsed.lineType : lineType };
+                // 沒被指定問句時不可改成問句（PR #69 規則）
+                const reported = isPartnerLineType(parsed?.lineType) ? parsed.lineType : lineType;
+                line = { en, zh: sanitizePartnerZh(parsed?.partnerZh), type: reported === 'question' && lineType !== 'question' ? lineType : reported };
                 const leaks = findLeakingTargets(en, activeTargets);
                 if (leaks.length === 0) break;
                 if (attempt === 0) { avoid = leaks; continue; }
                 removed.push(...leaks);
                 activeTargets = activeTargets.filter(t => !leaks.includes(t.code));
             }
-            if (!line) { const err: any = new Error(SCENE_FREE_EXHAUSTED); err.status = 503; throw err; }
+            if (!line) throw sceneAiError({ status: 503 });
             result = { partnerEn: line.en, partnerZh: line.zh, lineType: line.type, sig: signPartnerLine(line.en, secret), removedTargets: removed, model };
         } else if (task === 'sceneTurn') {
             const { scene, history, partnerEn, sig, transcript, candidates, isLastTurn, lineType, targets } = payload || {};
@@ -397,20 +411,32 @@ export default async (req: Request) => {
             ) {
                 return json(400, { error: '輸入格式不正確' });
             }
-            const hist: HistoryLine[] = history.map((h: any) => ({ role: h.role, text: String(h.text).trim() }));
-            const clean = transcript.replace(/<<<|>>>/g, ' ').trim();
+            const hist: HistoryLine[] = history.map((h: any) => ({ role: h.role, text: String(h.text).replace(/\s+/g, ' ').trim() }));
+            const clean = transcript.replace(/<<<|>>>/g, ' ').replace(/\s+/g, ' ').trim();
+            if (!clean) {
+                // 沒有說話：不呼叫 AI（節省免費額度）
+                result = { used: [], replyFits: false, recognitionSuspect: false, noContent: true, model: '' };
+                return json(200, result);
+            }
             const tgts: PromptPattern[] = targets || [];
             const prompt = buildSceneTurnPrompt(scene, hist, partnerEn, clean, candidates, { isLastTurn, nextLineType: lineType, targets: tgts });
             let parsed: any = null;
             let model = '';
             try {
                 const r = await callFreeQualityTextTimed(task, prompt, 0.2, {
-                    deadlineMs: 15000, groqTimeoutMs: 9000, maxTokens: 3000,
-                    validate: (t) => { parsed = cleanAndParseJSON(t); if (!parsed || typeof parsed !== 'object') throw new Error('格式不符'); },
+                    deadlineMs: 15000, groqTimeoutMs: 8000, minRemainingMs: 5000, maxTokens: 3000,
+                    // 完整契約：used 是陣列、replyFits 是布林、不是最後一輪要有合格的下一句；不合格就改用下一個免費模型（Codex 🟠）
+                    validate: (t) => {
+                        const p = cleanAndParseJSON(t);
+                        if (!p || typeof p !== 'object' || Array.isArray(p) || !Array.isArray(p.used) || typeof p.replyFits !== 'boolean') throw new Error('格式不符');
+                        if (!isLastTurn && !sanitizePartnerLine(p.nextPartnerEn)) throw new Error('缺少下一句');
+                        normalizeSceneTurn(p, { candidates, transcript: clean });
+                        parsed = p;
+                    },
                 });
                 model = r.model;
-            } catch {
-                const err: any = new Error(SCENE_FREE_EXHAUSTED); err.status = 503; throw err;
+            } catch (e: any) {
+                throw sceneAiError(e);
             }
             const judged = normalizeSceneTurn(parsed, { candidates, transcript: clean });
             const out: Record<string, any> = { ...judged, used: judged.used.map(({ match, ...u }) => u), model };

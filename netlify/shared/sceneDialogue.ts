@@ -77,6 +77,20 @@ export function onlyConfusableDiff(a: string, b: string): boolean {
     return diff > 0;
 }
 
+/**
+ * 修正句是否只改了易混淆字：evidence 是片段、corrected 常是整句（審查 🟠）→
+ * 拿 evidence 對 corrected 裡同長度的每一段比，也拿整段逐字稿對 corrected 比
+ */
+export function correctionOnlyConfusable(evidence: string, corrected: string, transcript: string): boolean {
+    if (onlyConfusableDiff(evidence, corrected) || onlyConfusableDiff(transcript, corrected)) return true;
+    const e = normalizeForEvidence(evidence).split(' ').filter(Boolean);
+    const c = normalizeForEvidence(corrected).split(' ').filter(Boolean);
+    for (let i = 0; i + e.length <= c.length; i++) {
+        if (onlyConfusableDiff(e.join(' '), c.slice(i, i + e.length).join(' '))) return true;
+    }
+    return false;
+}
+
 // ── 判定整理 ──
 export type Verdict = 'correct' | 'better' | 'wrong';
 export type WrongType = 'structure' | 'meaning' | 'timing';
@@ -109,14 +123,14 @@ const text = (v: unknown, max: number) => (typeof v === 'string' ? v.replace(/\s
  * ①依 verdict 走驗證路，不符就丟 → ②wrong 缺 wrongType 或修正句只差易混淆字 → 降為 better，再以 correct 路驗證
  */
 export function normalizeSceneTurn(raw: any, ctx: { candidates: CandidateRef[]; transcript: string }): SceneTurnResult {
-    const byCode = new Map(ctx.candidates.map(c => [c.code, c]));
+    const byCode = new Map(ctx.candidates.map(c => [c.code.toUpperCase(), c]));
     const recognitionSuspect = raw?.recognitionSuspect === true;
     const noContent = raw?.noContent === true;
     const used: JudgedUse[] = [];
     const seen = new Set<string>();
     const items = Array.isArray(raw?.used) ? raw.used.slice(0, 20) : [];
     for (const u of items) {
-        const code = typeof u?.code === 'string' ? u.code.trim() : '';
+        const code = typeof u?.code === 'string' ? u.code.trim().toUpperCase() : '';
         const cand = byCode.get(code);
         if (!cand || seen.has(code)) continue;
         if (!VERDICTS.has(u?.verdict)) continue;
@@ -129,7 +143,7 @@ export function normalizeSceneTurn(raw: any, ctx: { candidates: CandidateRef[]; 
         if (verdict === 'wrong') {
             if (recognitionSuspect || noContent) continue;   // 疑似辨識錯誤：不判 wrong
             if (!['full', 'proverb', 'partial'].includes(match)) continue;
-            if (!wrongType || (corrected && onlyConfusableDiff(evidence, corrected))) {
+            if (!wrongType || (corrected && correctionOnlyConfusable(evidence, corrected, ctx.transcript))) {
                 verdict = 'better';
                 wrongType = undefined;
             }
@@ -137,7 +151,7 @@ export function normalizeSceneTurn(raw: any, ctx: { candidates: CandidateRef[]; 
         if ((verdict === 'correct' || verdict === 'better') && !(match === 'full' || match === 'proverb')) continue;
         seen.add(code);
         used.push({
-            code, ...(cand.id ? { patternId: cand.id } : {}), verdict, evidence, match,
+            code: cand.code, ...(cand.id ? { patternId: cand.id } : {}), verdict, evidence, match,
             ...(verdict === 'wrong' && wrongType ? { wrongType } : {}),
             ...(corrected && verdict !== 'correct' ? { corrected } : {}),
             ...(text(u?.noteZh, 200) ? { noteZh: text(u?.noteZh, 200) } : {}),
@@ -167,7 +181,7 @@ const patternLine = (p: PromptPattern) =>
     `${p.code}：${p.text}${p.meaningZh ? `｜意思：${p.meaningZh}` : ''}${p.usageContext ? `｜使用時機：${p.usageContext}` : ''}${p.category === 'proverb' ? '｜（諺語）' : ''}`;
 
 const historyText = (h: HistoryLine[]) => h.length
-    ? h.map(l => `${l.role === 'partner' ? '對方' : '學習者'}：${l.text}`).join('\n')
+    ? h.map(l => `${l.role === 'partner' ? '對方' : '學習者'}：${l.text.replace(/\s+/g, ' ').replace(/<<<|>>>/g, ' ')}`).join('\n')
     : '（這是第一句）';
 
 export function buildSceneOpenerPrompt(scene: SceneInfo, targets: PromptPattern[], lineType: PartnerLineType, avoidCodes: string[] = []): string {

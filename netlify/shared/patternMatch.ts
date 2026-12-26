@@ -5,11 +5,16 @@
 export type PatternMatch = 'full' | 'partial' | 'proverb' | 'none';
 
 // 佔位詞（沿用萃取提示詞的佔位慣例 prompts.ts）
+// 只用規劃列出的佔位詞；time、place、person、number 等是真正的英文字，要佔位必須寫在方括號裡（審查 🔴）
 const PLACEHOLDERS = new Set([
     'sb', 'sth', 'someone', 'something', 'somebody', "sb's", "one's", "someone's", "somebody's", 'oneself',
-    'v', 'v-ing', 'ving', 'v-ed', 'adj', 'adv', 'n', 'noun', 'clause', 'number', 'place', 'time', 'person', '§', '…',
+    'v', 'v-ing', 'ving', '§', '…',
 ]);
 const PLACEHOLDER_OBJECTS = new Set(['sb', 'sth', 'someone', 'something', 'somebody']);
+const THING_OBJECTS = new Set(['sth', 'something']);
+// 固定字之間可以插入的字（最多 2 個）；其他插入字代表不是這個句型（how did you come ≠ how come）
+const INSERTABLE = new Set(['really', 'just', 'always', 'never', 'also', 'still', 'actually', 'totally', 'definitely',
+    'probably', 'pretty', 'quite', 'so', 'very', 'not', 'even', 'ever', 'only', 'already', 'usually']);
 
 const BE = new Set(['be', 'am', 'is', 'are', 'was', 'were', 'been', 'being']);
 const HAVE = new Set(['have', 'has', 'had', 'having']);
@@ -79,13 +84,16 @@ function lemmas(word: string): Set<string> {
         }
     }
     for (const x of [...out]) if (IRREGULAR[x]) out.add(IRREGULAR[x]);
+    // 去尾後的殘字太短或剛好是功能字（used→us、noted→not、ones→on、evening→even）不算（審查 🟠）
+    for (const x of [...out]) if (x !== w && (x.length < 3 || FUNCTION_WORDS.has(x) || STEM_BLOCK.has(x))) out.delete(x);
     return out;
 }
+const STEM_BLOCK = new Set(['even', 'she', 'thin', 'ear', 'bee', 'wed', 'shed', 'tim']);
 
 /** 一個位置可能是哪些字（縮寫 's 同時是 is 與 has；'d 是 would 或 had） */
 type Slot = string[];
 
-function expandWord(raw: string): Slot[] {
+function expandWord(raw: string, next?: string): Slot[] {
     const w = raw.replace(/^'+|'+$/g, '');
     if (!w) return [];
     const special: Record<string, Slot[]> = {
@@ -100,8 +108,16 @@ function expandWord(raw: string): Slot[] {
     if ((m = w.match(/^(.+)'ll$/))) return [[m[1]], ['will']];
     if ((m = w.match(/^(.+)'d$/))) return [[m[1]], ['would', 'had']];
     if ((m = w.match(/^(.+)'m$/))) return [[m[1]], ['am']];
-    if ((m = w.match(/^(.+)'s$/))) return [[m[1]], ['is', 'has']];
+    if ((m = w.match(/^(.+)'s$/))) return [[m[1]], next !== undefined && isParticiple(next) ? ['is', 'has'] : ['is']];
     return [[w]];
+}
+
+/** 's 後面接過去分詞才可能是 has（it's been、she's got）；否則是 is 或所有格（Tom's going、It's nice） */
+function isParticiple(word: string): boolean {
+    const w = word.replace(/'.*$/, '');
+    if (w === 'been' || w === 'got' || w === 'had' || w === 'done' || w === 'gone') return true;
+    if (Object.keys(IRREGULAR).includes(w) && IRREGULAR[w] !== w) return true;
+    return /ed$/.test(w) && w.length >= 4;
 }
 
 function rawTokens(text: string): string[] {
@@ -118,72 +134,101 @@ function rawTokens(text: string): string[] {
         .filter(Boolean);
 }
 
+/** 逐字稿的一個位置：可能的原形集合＋原字（判斷能不能當插入字） */
+interface USlot { lemmas: Set<string>; word: string }
+
 /** 逐字稿 → 每個位置的可能原形集合 */
-function utteranceSlots(text: string): Set<string>[] {
-    const slots: Set<string>[] = [];
-    for (const t of rawTokens(text)) {
-        for (const part of t.split('/')) {
-            for (const slot of expandWord(part)) {
+function utteranceSlots(text: string): USlot[] {
+    const slots: USlot[] = [];
+    const toks = rawTokens(text);
+    for (let i = 0; i < toks.length; i++) {
+        for (const part of toks[i].split('/')) {
+            for (const slot of expandWord(part, toks[i + 1])) {
                 const s = new Set<string>();
                 slot.forEach(w => lemmas(w).forEach(l => s.add(l)));
-                slots.push(s);
+                slots.push({ lemmas: s, word: slot[0] });
             }
         }
     }
     return slots;
 }
 
-interface PatternWord { lemmas: Set<string>; content: boolean }
+interface PatternWord { lemmas: Set<string>; content: boolean; gapBefore: boolean }
 
-/** 句型 → 固定字（依序）；佔位詞與動詞位置的 do／doing 不算 */
+/** 句型 → 固定字（依序）；佔位詞與動詞位置的 do／doing 不算；gapBefore＝前面有佔位，可以隔任意字 */
 export function patternTokens(patternText: string): { fixed: PatternWord[]; content: PatternWord[] } {
     const toks = rawTokens(patternText);
     const fixed: PatternWord[] = [];
+    let gap = false;
     toks.forEach((t, i) => {
-        if (PLACEHOLDERS.has(t)) return;
+        if (PLACEHOLDERS.has(t)) { gap = true; return; }
         if (t === 'do' || t === 'doing') {
             const prev = toks[i - 1];
             const next = toks[i + 1];
             const fixedPhrase = next === 'with';                    // have to do with、do with 的 do 是固定字
-            const verbSlot = prev === 'to' || (prev && PLACEHOLDER_OBJECTS.has(prev)) || next === undefined || (next && PLACEHOLDER_OBJECTS.has(next));
-            if (!fixedPhrase && i > 0 && verbSlot) return;
+            const verbSlot = prev === 'to' || (prev && PLACEHOLDER_OBJECTS.has(prev)) || next === undefined || (next && THING_OBJECTS.has(next));
+            if (!fixedPhrase && i > 0 && verbSlot) { gap = true; return; }
         }
         // 斜線＝替代字：a/b 任一個都算
         const alts = t.split('/').filter(Boolean);
-        const slots = alts.flatMap(a => expandWord(a));
         if (alts.length > 1) {
             const s = new Set<string>();
             alts.forEach(a => expandWord(a).flat().forEach(w => lemmas(w).forEach(l => s.add(l))));
-            fixed.push({ lemmas: s, content: ![...s].every(x => FUNCTION_WORDS.has(x)) });
+            fixed.push({ lemmas: s, content: ![...s].every(x => FUNCTION_WORDS.has(x)), gapBefore: gap });
+            gap = false;
             return;
         }
-        for (const slot of slots) {
+        for (const slot of expandWord(t)) {
             const s = new Set<string>();
             slot.forEach(w => lemmas(w).forEach(l => s.add(l)));
-            const canonical = slot.length === 1 ? [...lemmas(slot[0])][0] : slot[0];
-            const isFunction = FUNCTION_WORDS.has(canonical) || slot.some(w => FUNCTION_WORDS.has(w)) || [...s].some(x => x === 'be' || x === 'have' || x === 'do');
-            fixed.push({ lemmas: s, content: !isFunction });
+            const isFunction = slot.some(w => FUNCTION_WORDS.has(w)) || [...s].some(x => x === 'be' || x === 'have' || x === 'do');
+            fixed.push({ lemmas: s, content: !isFunction, gapBefore: gap });
+            gap = false;
         }
     });
     return { fixed, content: fixed.filter(f => f.content) };
 }
 
 const overlaps = (a: Set<string>, b: Set<string>) => { for (const x of a) if (b.has(x)) return true; return false; };
+const MAX_INSERTED = 2;
 
-function inOrder(words: PatternWord[], slots: Set<string>[]): boolean {
+/** 固定字依序出現；沒有佔位隔開的相鄰固定字之間只能插入最多 2 個副詞類的字 */
+function fixedInOrder(words: PatternWord[], slots: USlot[]): boolean {
+    const memo = new Map<string, boolean>();
+    const go = (i: number, from: number, prevAt: number): boolean => {
+        if (i === words.length) return true;
+        const key = `${i}:${from}:${prevAt}`;
+        const hit = memo.get(key);
+        if (hit !== undefined) return hit;
+        let ok = false;
+        for (let k = from; k < slots.length && !ok; k++) {
+            if (i > 0 && !words[i].gapBefore) {
+                const between = slots.slice(prevAt + 1, k);
+                if (between.length > MAX_INSERTED || !between.every(b => INSERTABLE.has(b.word))) break;
+            }
+            if (overlaps(words[i].lemmas, slots[k].lemmas)) ok = go(i + 1, k + 1, k);
+        }
+        memo.set(key, ok);
+        return ok;
+    };
+    return go(0, 0, -1);
+}
+
+/** 實詞依序出現（不限字距；諺語前半句用） */
+function looseInOrder(words: PatternWord[], slots: USlot[]): boolean {
     let j = 0;
     for (const w of words) {
-        while (j < slots.length && !overlaps(w.lemmas, slots[j])) j++;
+        while (j < slots.length && !overlaps(w.lemmas, slots[j].lemmas)) j++;
         if (j >= slots.length) return false;
         j++;
     }
     return true;
 }
 
-const presentCount = (words: PatternWord[], slots: Set<string>[]) => words.filter(w => slots.some(s => overlaps(w.lemmas, s))).length;
+const presentCount = (words: PatternWord[], slots: USlot[]) => words.filter(w => slots.some(s => overlaps(w.lemmas, s.lemmas))).length;
 
 /**
- * full：固定字依序全部出現；proverb：諺語實詞 ≥ 60% 或依序說出前半句的實詞；
+ * full：固定字依序全部出現（相鄰固定字之間最多插入 2 個副詞類的字）；proverb：諺語實詞 ≥ 60% 或依序說出前半句的實詞；
  * partial：實詞出現一半以上（實詞少於 3 個的句型、諺語沒有 partial）；none：其他
  */
 export function matchPattern(patternText: string, utterance: string, category?: string): PatternMatch {
@@ -191,14 +236,14 @@ export function matchPattern(patternText: string, utterance: string, category?: 
     if (fixed.length === 0) return 'none';
     const slots = utteranceSlots(utterance);
     if (slots.length === 0) return 'none';
-    if (inOrder(fixed, slots)) return 'full';
+    if (fixedInOrder(fixed, slots)) return 'full';
     const n = content.length;
     if (n === 0) return 'none';
     const present = presentCount(content, slots);
     if (category === 'proverb') {
         if (present / n >= 0.6) return 'proverb';
         const half = Math.ceil(n / 2);
-        if (n >= 3 && half >= 2 && inOrder(content.slice(0, half), slots)) return 'proverb';
+        if (n >= 3 && half >= 2 && looseInOrder(content.slice(0, half), slots)) return 'proverb';
         return 'none';   // 諺語的寬鬆路是 proverb，不另外有 partial
     }
     if (n >= 3 && present / n >= 0.5) return 'partial';
